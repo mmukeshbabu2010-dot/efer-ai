@@ -1,13 +1,18 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BYOK_STORAGE_KEY } from '../brain/adapters/ClientByokAdapter';
+import {
+  BYOK_CREDENTIALS_STORAGE_KEY,
+  BYOK_STORAGE_KEY,
+} from '../brain/adapters/ClientByokAdapter';
+import { BYOK_USAGE_STORAGE_KEY } from '../brain/byokUsageStore';
 import { App } from '../App';
 import { scanForSecrets } from '../components/chat/Composer';
 
 describe('EFER AI App integration', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
   });
   it('disables Send for empty drafts and submits valid text once', async () => {
     const user = userEvent.setup();
@@ -37,6 +42,9 @@ describe('EFER AI App integration', () => {
   it('detects API keys and passwords in scanForSecrets and shows pre-send warning dialog', async () => {
     expect(scanForSecrets('my key is sk-test1234567890')).toContain('API Key (sk-...)');
     expect(scanForSecrets('groq: gsk_abcdefghij1234')).toContain('Groq API Key (gsk-/gsk_)');
+    expect(scanForSecrets('hf_abcdefghijklmnop12')).toContain('Hugging Face Token (hf_...)');
+    expect(scanForSecrets('pplx-abcdefghijklmnop12')).toContain('Perplexity API Key (pplx-...)');
+    expect(scanForSecrets('xai-abcdefghijklmnop12')).toContain('xAI API Key (xai-...)');
     expect(scanForSecrets('password=supersecret')).toContain('Password or Credential Assignment');
     expect(scanForSecrets('Explain photosynthesis in three steps.')).toEqual([]);
 
@@ -212,7 +220,11 @@ describe('EFER AI App integration', () => {
     await user.click(screen.getByRole('button', { name: /Settings & Providers/i }));
 
     expect(
-      await screen.findByRole('heading', { level: 2, name: 'Settings & Providers' }),
+      await screen.findByRole(
+        'heading',
+        { level: 2, name: 'Settings & Providers' },
+        { timeout: 5000 },
+      ),
     ).toBeInTheDocument();
     expect(await screen.findByText(/Browser BYOK & Server Proxy Boundary/i)).toBeInTheDocument();
 
@@ -273,6 +285,17 @@ describe('EFER AI App integration', () => {
       await user.click(within(byokForm).getByRole('button', { name: 'Show API key' }));
       expect(keyInput).toHaveAttribute('type', 'text');
 
+      const tagGroup = within(byokForm).getByRole('group', { name: 'Capability tags' });
+      expect(within(tagGroup).getByRole('button', { name: 'Think' })).toBeInTheDocument();
+      expect(within(tagGroup).queryByRole('button', { name: 'Image' })).not.toBeInTheDocument();
+      expect(within(tagGroup).queryByRole('button', { name: 'Video' })).not.toBeInTheDocument();
+      expect(within(tagGroup).queryByRole('button', { name: 'Audio' })).not.toBeInTheDocument();
+
+      const rememberCheckbox = within(byokForm).getByRole('checkbox', {
+        name: /Remember API key on this device/i,
+      });
+      expect(rememberCheckbox).not.toBeChecked();
+
       await user.click(within(byokForm).getByRole('button', { name: 'Think' }));
 
       await user.click(within(byokForm).getByRole('button', { name: 'Test Connection' }));
@@ -283,8 +306,12 @@ describe('EFER AI App integration', () => {
       const savedList = screen.getByRole('list', { name: 'Saved custom APIs' });
       expect(within(savedList).getByText('My Groq Key')).toBeInTheDocument();
       expect(within(savedList).getByText(/••••89a2/)).toBeInTheDocument();
+      expect(within(savedList).getByText(/Session only/i)).toBeInTheDocument();
       expect(within(savedList).getByText('Think')).toBeInTheDocument();
       expect(localStorage.getItem(BYOK_STORAGE_KEY)).toContain('My Groq Key');
+      expect(localStorage.getItem(BYOK_STORAGE_KEY)).not.toContain('gsk_demo_secret_89a2');
+      expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('gsk_demo_secret_89a2');
+      expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
 
       const byokSwitch = within(savedList).getByRole('switch', {
         name: 'Toggle My Groq Key',
@@ -297,6 +324,65 @@ describe('EFER AI App integration', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('supports Remember API key on this device opt-in, Clear API key, and Clear all saved credentials', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /Settings & Providers/i }));
+
+    // Add first BYOK provider with "Remember API key on this device" checked
+    await user.click(screen.getByRole('button', { name: /Add Custom API/i }));
+    let form = screen.getByRole('form', { name: 'Custom API configuration' });
+    await user.selectOptions(within(form).getByLabelText('Quick Preset'), 'openai');
+    await user.type(within(form).getByLabelText('Display Name'), 'Remembered OpenAI');
+    await user.type(within(form).getByLabelText('Model ID'), 'gpt-4o-mini');
+    await user.type(within(form).getByLabelText('API Key'), 'sk-device-key-4444');
+    await user.click(
+      within(form).getByRole('checkbox', { name: /Remember API key on this device/i }),
+    );
+    await user.click(within(form).getByRole('button', { name: 'Save Custom API' }));
+
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('sk-device-key-4444');
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
+
+    // Add second BYOK provider using default sessionStorage
+    await user.click(screen.getByRole('button', { name: /Add Custom API/i }));
+    form = screen.getByRole('form', { name: 'Custom API configuration' });
+    await user.selectOptions(within(form).getByLabelText('Quick Preset'), 'groq');
+    await user.type(within(form).getByLabelText('Display Name'), 'Session Groq');
+    await user.type(within(form).getByLabelText('Model ID'), 'llama-3.3-70b-versatile');
+    await user.type(within(form).getByLabelText('API Key'), 'gsk-session-key-9999');
+    await user.click(within(form).getByRole('button', { name: 'Save Custom API' }));
+
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('gsk-session-key-9999');
+
+    // Clear API key for Remembered OpenAI only
+    const savedList = screen.getByRole('list', { name: 'Saved custom APIs' });
+    const openAiCard = within(savedList)
+      .getByText('Remembered OpenAI')
+      .closest('li') as HTMLElement;
+    await user.click(within(openAiCard).getByRole('button', { name: 'Clear API key' }));
+
+    expect(within(openAiCard).getByText(/Key cleared \(inactive\)/i)).toBeInTheDocument();
+    expect(
+      within(openAiCard).getByRole('switch', { name: 'Toggle Remembered OpenAI' }),
+    ).toBeDisabled();
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('gsk-session-key-9999');
+
+    // Clear all saved credentials wipes remaining session key while keeping provider entries
+    await user.click(screen.getByRole('button', { name: 'Clear all saved credentials' }));
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
+
+    const refreshedList = screen.getByRole('list', { name: 'Saved custom APIs' });
+    expect(within(refreshedList).getByText('Remembered OpenAI')).toBeInTheDocument();
+    expect(within(refreshedList).getByText('Session Groq')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Clear all saved credentials' }),
+    ).not.toBeInTheDocument();
   });
 
   it('filters saved BYOK providers and local models in Settings & Providers by name or capability tag', async () => {
@@ -369,6 +455,101 @@ describe('EFER AI App integration', () => {
     await user.click(screen.getByRole('button', { name: 'Clear model search' }));
     expect(within(screen.getByRole('list', { name: 'Saved custom APIs' })).getByText('Fal Studio')).toBeInTheDocument();
     expect(screen.getByText('EFER Demo Provider')).toBeInTheDocument();
+  });
+
+  it('auto-suggests capability tags and strictly filters models by capability in Settings & Providers', async () => {
+    localStorage.setItem(
+      BYOK_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'byok-code-notes',
+          presetId: 'openai',
+          displayName: 'Code Notes',
+          baseUrl: 'https://api.openai.com/v1',
+          modelId: 'gpt-4o-mini',
+          apiKey: 'sk-test-notes',
+          capabilities: ['chat'],
+          enabled: true,
+          createdAt: '2026-11-28T00:00:00.000Z',
+          updatedAt: '2026-11-28T00:00:00.000Z',
+        },
+        {
+          id: 'byok-code-assistant',
+          presetId: 'deepseek',
+          displayName: 'Code Assistant',
+          baseUrl: 'https://api.deepseek.com/v1',
+          modelId: 'deepseek-coder',
+          apiKey: 'sk-test-coder',
+          capabilities: ['chat', 'code'],
+          enabled: true,
+          createdAt: '2026-11-28T00:00:00.000Z',
+          updatedAt: '2026-11-28T00:00:00.000Z',
+        },
+        {
+          id: 'byok-vision-studio',
+          presetId: 'fal',
+          displayName: 'Vision Studio',
+          baseUrl: 'https://fal.run',
+          modelId: 'fal-ai/flux/schnell',
+          apiKey: 'fal_test_vision',
+          capabilities: ['image'],
+          enabled: true,
+          createdAt: '2026-11-28T00:00:00.000Z',
+          updatedAt: '2026-11-28T00:00:00.000Z',
+        },
+      ]),
+    );
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /Settings & Providers/i }));
+
+    const searchInput = await screen.findByLabelText(
+      'Search saved BYOK providers and local models',
+    );
+    const savedList = screen.getByRole('list', { name: 'Saved custom APIs' });
+
+    // Typing "code" strictly filters by code capability (excludes "Code Notes" whose name contains "Code" without code capability)
+    await user.type(searchInput, 'code');
+    expect(within(savedList).getByText('Code Assistant')).toBeInTheDocument();
+    expect(within(savedList).queryByText('Code Notes')).not.toBeInTheDocument();
+    expect(within(savedList).queryByText('Vision Studio')).not.toBeInTheDocument();
+
+    // Clear and type prefix "im" to trigger capability auto-suggestions
+    await user.click(screen.getByRole('button', { name: 'Clear model search' }));
+    await user.type(searchInput, 'im');
+
+    const suggestionList = await screen.findByRole('listbox', {
+      name: 'Capability tag suggestions',
+    });
+    const imageOption = within(suggestionList).getByRole('option', { name: /Image/i });
+    await user.click(imageOption);
+
+    // Selecting suggestion activates the Image filter button, clears "im", and hides non-vision providers
+    const filterGroup = screen.getByRole('group', {
+      name: 'Filter providers by capability tag',
+    });
+    expect(
+      within(filterGroup).getByRole('button', { name: 'Image' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(searchInput).toHaveValue('');
+
+    const imageFilteredSavedList = screen.getByRole('list', {
+      name: 'Saved custom APIs',
+    });
+    expect(within(imageFilteredSavedList).getByText('Vision Studio')).toBeInTheDocument();
+    expect(within(imageFilteredSavedList).queryByText('Code Assistant')).not.toBeInTheDocument();
+    expect(screen.getByText('Server Proxy (/api/*)')).toBeInTheDocument();
+    expect(screen.queryByText('Local Ollama')).not.toBeInTheDocument();
+    expect(screen.queryByText('EFER Demo Provider')).not.toBeInTheDocument();
+
+    // Reset restores all custom and modular providers
+    await user.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(
+      within(screen.getByRole('list', { name: 'Saved custom APIs' })).getByText('Code Notes'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Local Ollama')).toBeInTheDocument();
   });
 
 
@@ -463,5 +644,132 @@ describe('EFER AI App integration', () => {
     const safeLink = screen.getByRole('link', { name: 'Safe' });
     expect(safeLink).toHaveAttribute('href', 'https://example.com');
     expect(safeLink).toHaveAttribute('rel', 'noopener noreferrer nofollow');
+  });
+
+  it('tracks messages sent per BYOK provider (excluding Incognito), renders usage bar & sparkline, and supports resetting counts', async () => {
+    localStorage.setItem(
+      BYOK_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'byok-groq-usage',
+          presetId: 'groq',
+          displayName: 'Primary Groq',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          modelId: 'llama-3.3-70b-versatile',
+          apiKey: 'gsk_usage_1111',
+          capabilities: ['chat', 'code'],
+          enabled: true,
+          createdAt: '2026-11-28T00:00:00.000Z',
+          updatedAt: '2026-11-28T00:00:00.000Z',
+        },
+        {
+          id: 'byok-deepseek-usage',
+          presetId: 'deepseek',
+          displayName: 'Secondary DeepSeek',
+          baseUrl: 'https://api.deepseek.com/v1',
+          modelId: 'deepseek-chat',
+          apiKey: 'sk-deepseek-2222',
+          capabilities: ['chat'],
+          enabled: true,
+          createdAt: '2026-11-28T00:00:00.000Z',
+          updatedAt: '2026-11-28T00:00:00.000Z',
+        },
+      ]),
+    );
+
+    const sseBody =
+      'data: {"choices":[{"delta":{"content":"Tracked BYOK reply."}}]}\n\n' +
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+      'data: [DONE]\n\n';
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        Promise.resolve(
+          new Response(sseBody, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        ),
+    );
+
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+
+      // Select Primary Groq in Composer model popover and send one normal message
+      await user.click(
+        screen.getByRole('button', { name: 'Select model and fallback mode' }),
+      );
+      await user.click(screen.getByRole('menuitemradio', { name: /Primary Groq/i }));
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await user.type(input, 'Count this BYOK prompt');
+      await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+      await waitFor(() => {
+        expect(
+          within(screen.getByRole('main')).getByText('Tracked BYOK reply.'),
+        ).toBeInTheDocument();
+      });
+
+      // Switch to Incognito and send another message via Primary Groq: must NOT count toward persistent usage
+      await user.click(screen.getByRole('button', { name: /Incognito/i }));
+      const incognitoInput = screen.getByPlaceholderText('Ask anything...');
+      await user.type(incognitoInput, 'Incognito secret prompt');
+      await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+      await waitFor(() => {
+        expect(
+          within(screen.getByRole('main')).getByText('Tracked BYOK reply.'),
+        ).toBeInTheDocument();
+      });
+      await user.click(screen.getByRole('button', { name: 'Exit' }));
+
+      // Open Settings & Providers and inspect usage counts, progress bars, and 7-day sparklines
+      await user.click(screen.getByRole('button', { name: /Settings & Providers/i }));
+
+      const savedList = await screen.findByRole('list', { name: 'Saved custom APIs' });
+      expect(screen.getByText(/1 message sent/i)).toBeInTheDocument();
+
+      const groqCard = within(savedList)
+        .getByText('Primary Groq')
+        .closest('li') as HTMLElement;
+      expect(within(groqCard).getByText('100% share')).toBeInTheDocument();
+      expect(
+        within(groqCard).getByRole('progressbar', {
+          name: 'Usage bar for Primary Groq: 1 message',
+        }),
+      ).toHaveAttribute('aria-valuenow', '1');
+      expect(within(groqCard).getByText('7-Day Activity')).toBeInTheDocument();
+      const groqSparkline = within(groqCard).getByRole('img', {
+        name: '7-Day Activity sparkline for Primary Groq',
+      });
+      expect(groqSparkline).toBeInTheDocument();
+      expect(groqSparkline.querySelector('.recharts-wrapper')).not.toBeNull();
+
+      const deepseekCard = within(savedList)
+        .getByText('Secondary DeepSeek')
+        .closest('li') as HTMLElement;
+      expect(within(deepseekCard).getByText('0% share')).toBeInTheDocument();
+      expect(
+        within(deepseekCard).getByRole('progressbar', {
+          name: 'Usage bar for Secondary DeepSeek: 0 messages',
+        }),
+      ).toHaveAttribute('aria-valuenow', '0');
+
+      expect(localStorage.getItem(BYOK_USAGE_STORAGE_KEY)).toContain('byok-groq-usage');
+
+      // Reset usage counts
+      await user.click(screen.getByRole('button', { name: 'Reset counts' }));
+      expect(screen.getByText(/0 messages sent/i)).toBeInTheDocument();
+      expect(localStorage.getItem(BYOK_USAGE_STORAGE_KEY)).toBeNull();
+      expect(
+        within(screen.getByRole('region', { name: 'Notifications' })).getByText(
+          'Usage cleared',
+        ),
+      ).toBeInTheDocument();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

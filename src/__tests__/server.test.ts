@@ -254,8 +254,69 @@ describe('production static & SPA server', () => {
       });
       expect(throttledRes.status).toBe(429);
       expect(Number(throttledRes.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+
+      // Spoofing X-Forwarded-For must not bypass IP rate limiting
+      const spoofedRateRes = await fetch(`${limitedUrl}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': '203.0.113.99',
+        },
+        body: JSON.stringify({
+          modelId: 'proxy:gemini-flash',
+          messages: [{ role: 'user', content: 'bypass rate limit' }],
+        }),
+      });
+      expect(spoofedRateRes.status).toBe(429);
     } finally {
       await new Promise<void>((resolve) => limitedServer.close(() => resolve()));
     }
   });
+
+  it('blocks X-Forwarded-Host origin spoofing, cross-origin Referer, malformed JSON types, and unknown /api/* routes', async () => {
+    const spoofedOriginRes = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil-attacker.example',
+        'X-Forwarded-Host': 'evil-attacker.example',
+      },
+      body: JSON.stringify({
+        modelId: 'proxy:gemini-flash',
+        messages: [{ role: 'user', content: 'origin spoof' }],
+      }),
+    });
+    expect(spoofedOriginRes.status).toBe(403);
+
+    const crossRefererRes = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Referer: 'https://evil-attacker.example/attack.html',
+      },
+      body: JSON.stringify({
+        modelId: 'proxy:gemini-flash',
+        messages: [{ role: 'user', content: 'referer spoof' }],
+      }),
+    });
+    expect(crossRefererRes.status).toBe(403);
+
+    const arrayBodyRes = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(['not', 'an', 'object']),
+    });
+    expect(arrayBodyRes.status).toBe(400);
+
+    const getChatRes = await fetch(`${baseUrl}/api/chat`, { method: 'GET' });
+    expect(getChatRes.status).toBe(405);
+    expect(getChatRes.headers.get('allow')).toBe('POST');
+
+    const unknownApiRes = await fetch(`${baseUrl}/api/nonexistent`);
+    expect(unknownApiRes.status).toBe(404);
+    expect(unknownApiRes.headers.get('content-type')).toContain('application/json');
+    expect(unknownApiRes.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
+    expect(unknownApiRes.headers.get('content-security-policy')).toContain('https:');
+  });
 });
+

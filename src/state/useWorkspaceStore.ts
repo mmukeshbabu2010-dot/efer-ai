@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  clearByokCredentialsFromStorage,
+  CLIENT_BYOK_MODEL_PREFIX,
   CLIENT_BYOK_PROVIDER_ID,
   ClientByokAdapter,
   loadByokProvidersFromStorage,
@@ -10,6 +12,13 @@ import {
   type ByokProviderConfig,
   type ByokProviderDraft,
 } from '../brain/adapters/ClientByokAdapter';
+import {
+  incrementByokProviderUsage,
+  loadByokUsageFromStorage,
+  removeByokProviderUsage,
+  saveByokUsageToStorage,
+  type ByokUsageMap,
+} from '../brain/byokUsageStore';
 import {
   normalizeOllamaBaseUrl,
   OllamaAdapter,
@@ -154,6 +163,9 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       ? adapter.getProviders()
       : loadByokProvidersFromStorage();
   });
+  const [byokUsage, setByokUsage] = useState<ByokUsageMap>(() =>
+    loadByokUsageFromStorage(),
+  );
 
   const isIncognito = incognitoConversation !== null;
 
@@ -457,6 +469,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         apiKey: validation.cleanApiKey,
         capabilities: validation.tags,
         enabled: draft.enabled !== false,
+        rememberKeyOnDevice: draft.rememberKeyOnDevice === true,
         createdAt: now,
         updatedAt: now,
       };
@@ -486,6 +499,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       const now = new Date().toISOString();
       const next = byokProviders.map((item) => {
         if (item.id !== id) return item;
+        const hadNoKey = item.apiKey.trim().length === 0;
         updatedProvider = {
           ...item,
           presetId: draft.presetId,
@@ -494,7 +508,11 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
           modelId: validation.cleanModelId,
           apiKey: validation.cleanApiKey,
           capabilities: validation.tags,
-          enabled: draft.enabled ?? item.enabled,
+          enabled: draft.enabled ?? (hadNoKey ? true : item.enabled),
+          rememberKeyOnDevice:
+            draft.rememberKeyOnDevice !== undefined
+              ? draft.rememberKeyOnDevice
+              : item.rememberKeyOnDevice === true,
           updatedAt: now,
         };
         return updatedProvider;
@@ -513,11 +531,31 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   const toggleByokProvider = useCallback(
     (id: string, enabled?: boolean) => {
       const now = new Date().toISOString();
+      const next = byokProviders.map((item) => {
+        if (item.id !== id) return item;
+        const desired = enabled !== undefined ? enabled : !item.enabled;
+        const hasKey = item.apiKey.trim().length > 0;
+        return {
+          ...item,
+          enabled: hasKey ? desired : false,
+          updatedAt: now,
+        };
+      });
+      syncByokList(next);
+    },
+    [byokProviders, syncByokList],
+  );
+
+  const clearByokProviderKey = useCallback(
+    (id: string) => {
+      const now = new Date().toISOString();
       const next = byokProviders.map((item) =>
         item.id === id
           ? {
               ...item,
-              enabled: enabled !== undefined ? enabled : !item.enabled,
+              apiKey: '',
+              enabled: false,
+              rememberKeyOnDevice: false,
               updatedAt: now,
             }
           : item,
@@ -527,13 +565,38 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     [byokProviders, syncByokList],
   );
 
+  const clearAllByokCredentials = useCallback(() => {
+    const now = new Date().toISOString();
+    const next = byokProviders.map((item) => ({
+      ...item,
+      apiKey: '',
+      enabled: false,
+      rememberKeyOnDevice: false,
+      updatedAt: now,
+    }));
+    clearByokCredentialsFromStorage();
+    syncByokList(next);
+  }, [byokProviders, syncByokList]);
+
   const deleteByokProvider = useCallback(
     (id: string) => {
       const next = byokProviders.filter((item) => item.id !== id);
       syncByokList(next);
+      setByokUsage((prev) => {
+        const cleaned = removeByokProviderUsage(prev, id);
+        if (cleaned !== prev) {
+          saveByokUsageToStorage(cleaned);
+        }
+        return cleaned;
+      });
     },
     [byokProviders, syncByokList],
   );
+
+  const resetByokUsage = useCallback(() => {
+    setByokUsage({});
+    saveByokUsageToStorage({});
+  }, []);
 
   const testByokConnection = useCallback(
     async (input: ByokConnectionTestInput): Promise<ProviderHealthStatus> => {
@@ -1092,6 +1155,21 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
           } else if (event.type === 'start') {
             activeModelIdUsed = event.modelId;
             activeProviderUsed = event.providerId;
+            if (
+              !inIncognito &&
+              isMountedRef.current &&
+              event.providerId === CLIENT_BYOK_PROVIDER_ID &&
+              event.modelId.startsWith(CLIENT_BYOK_MODEL_PREFIX)
+            ) {
+              const byokId = event.modelId.slice(CLIENT_BYOK_MODEL_PREFIX.length);
+              if (byokId) {
+                setByokUsage((prev) => {
+                  const next = incrementByokProviderUsage(prev, byokId);
+                  saveByokUsageToStorage(next);
+                  return next;
+                });
+              }
+            }
             const activeModel = brain.models.getModel(event.modelId);
             patchTargetMessage((msg) => ({
               ...msg,
@@ -1572,10 +1650,14 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     isCheckingProxy,
     checkServerProxy,
     byokProviders,
+    byokUsage,
     addByokProvider,
     updateByokProvider,
     toggleByokProvider,
+    clearByokProviderKey,
+    clearAllByokCredentials,
     deleteByokProvider,
+    resetByokUsage,
     testByokConnection,
     fallbackMode,
     setFallbackMode,

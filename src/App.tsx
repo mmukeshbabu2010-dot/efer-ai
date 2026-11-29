@@ -327,10 +327,14 @@ function AppShell() {
                 serverProxyStatus={store.serverProxyStatus}
                 isCheckingProxy={store.isCheckingProxy}
                 byokProviders={store.byokProviders}
+                byokUsage={store.byokUsage}
                 onAddByokProvider={store.addByokProvider}
                 onUpdateByokProvider={store.updateByokProvider}
                 onToggleByokProvider={store.toggleByokProvider}
+                onClearByokProviderKey={store.clearByokProviderKey}
+                onClearAllByokCredentials={store.clearAllByokCredentials}
                 onDeleteByokProvider={store.deleteByokProvider}
+                onResetByokUsage={store.resetByokUsage}
                 onTestByokConnection={store.testByokConnection}
                 onSetProviderEnabled={store.setProviderEnabled}
                 onUpdateOllamaConfig={store.updateOllamaConfig}

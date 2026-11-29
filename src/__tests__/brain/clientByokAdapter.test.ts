@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BYOK_CREDENTIALS_STORAGE_KEY,
   BYOK_STORAGE_KEY,
   ClientByokAdapter,
+  clearByokCredentialsFromStorage,
   loadByokProvidersFromStorage,
   maskApiKey,
   normalizeByokBaseUrl,
@@ -49,6 +51,7 @@ function makeSampleConfig(
 describe('ClientByokAdapter', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
   });
 
   it('masks keys safely, validates BYOK URLs, and persists configs in localStorage', () => {
@@ -62,6 +65,14 @@ describe('ClientByokAdapter', () => {
     expect(() => normalizeByokBaseUrl('http://169.254.169.254/latest')).toThrow(
       /metadata/i,
     );
+    expect(() => normalizeByokBaseUrl('http://[fe80::1]/v1')).toThrow(/metadata/i);
+    expect(() => normalizeByokBaseUrl('http://[fd00:ec2::254]/v1')).toThrow(/metadata/i);
+    expect(() => normalizeByokBaseUrl('http://0.0.0.0:8080/v1')).toThrow(/metadata/i);
+    expect(() => normalizeByokBaseUrl('http://remote-provider.example/v1')).toThrow(
+      /https:\/\//i,
+    );
+    expect(normalizeByokBaseUrl('http://localhost:1234/v1/')).toBe('http://localhost:1234/v1');
+    expect(normalizeByokBaseUrl('https://api.openai.com/v1/')).toBe('https://api.openai.com/v1');
 
     const activeItem = makeSampleConfig();
     const disabledItem = makeSampleConfig({
@@ -74,6 +85,47 @@ describe('ClientByokAdapter', () => {
     const loaded = loadByokProvidersFromStorage();
     expect(loaded).toHaveLength(2);
     expect(localStorage.getItem(BYOK_STORAGE_KEY)).toContain('My Groq Key');
+    expect(localStorage.getItem(BYOK_STORAGE_KEY)).not.toContain('gsk_secret_key_89a2');
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('gsk_secret_key_89a2');
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
+  });
+
+  it('separates session vs remembered credentials and disables providers after credential clearing', () => {
+    const sessionItem = makeSampleConfig({
+      id: 'session-only-1',
+      displayName: 'Session Provider',
+      apiKey: 'sk-session-only-1111',
+      rememberKeyOnDevice: false,
+    });
+    const rememberedItem = makeSampleConfig({
+      id: 'device-1',
+      displayName: 'Remembered Provider',
+      apiKey: 'sk-device-saved-2222',
+      rememberKeyOnDevice: true,
+    });
+
+    saveByokProvidersToStorage([sessionItem, rememberedItem]);
+
+    expect(localStorage.getItem(BYOK_STORAGE_KEY)).not.toContain('sk-session-only-1111');
+    expect(localStorage.getItem(BYOK_STORAGE_KEY)).not.toContain('sk-device-saved-2222');
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('sk-session-only-1111');
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).not.toContain('sk-device-saved-2222');
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('sk-device-saved-2222');
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).not.toContain('sk-session-only-1111');
+
+    clearByokCredentialsFromStorage();
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
+
+    const reloaded = loadByokProvidersFromStorage();
+    expect(reloaded).toHaveLength(2);
+    expect(reloaded.every((p) => p.apiKey === '' && !p.enabled)).toBe(true);
+
+    const adapter = new ClientByokAdapter();
+    const registry = new ModelRegistry();
+    adapter.syncModelsToRegistry(registry);
+    expect(adapter.supportsModel(toByokRegistryModelId('session-only-1'))).toBe(false);
+    expect(registry.getModel(toByokRegistryModelId('device-1'))).toBeUndefined();
   });
 
   it('dynamically registers enabled BYOK providers into ModelRegistry with selected capability tags', () => {
@@ -158,6 +210,7 @@ describe('ClientByokAdapter', () => {
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://api.groq.com/openai/v1/chat/completions');
     expect(url).not.toContain('/api/chat');
+    expect(init?.redirect).toBe('error');
     expect((init?.headers as Record<string, string>).Authorization).toBe(
       `Bearer ${config.apiKey}`,
     );
@@ -214,6 +267,7 @@ describe('ClientByokAdapter', () => {
     expect(url).toBe(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
     );
+    expect(init?.redirect).toBe('error');
     expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe(
       geminiConfig.apiKey,
     );
@@ -315,5 +369,7 @@ describe('ClientByokAdapter', () => {
     expect(failResult.healthy).toBe(false);
     expect(failResult.detail).toContain('HTTP 401');
     expect(failResult.detail).not.toContain('bad-key');
+    expect(mockFetch.mock.calls[0][1]?.redirect).toBe('error');
+    expect(mockFetch.mock.calls[1][1]?.redirect).toBe('error');
   });
 });

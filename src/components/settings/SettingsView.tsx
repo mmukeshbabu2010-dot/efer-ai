@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   BYOK_CAPABILITY_OPTIONS,
+  BYOK_CREDENTIALS_STORAGE_KEY,
   BYOK_PRESETS,
   maskApiKey,
   toByokRegistryModelId,
@@ -30,6 +31,8 @@ import {
   type ByokProviderConfig,
   type ByokProviderDraft,
 } from '../../brain/adapters/ClientByokAdapter';
+import type { ByokUsageMap } from '../../brain/byokUsageStore';
+import { ByokUsageSparkline } from './ByokUsageSparkline';
 import { useOptionalToast } from '../../state/ToastContext';
 import type { ServerProxyStatus } from '../../brain/adapters/ServerProxyAdapter';
 import type {
@@ -49,6 +52,7 @@ interface SettingsViewProps {
   serverProxyStatus: ServerProxyStatus | null;
   isCheckingProxy: boolean;
   byokProviders?: ByokProviderConfig[];
+  byokUsage?: ByokUsageMap;
   onAddByokProvider?: (
     draft: ByokProviderDraft,
   ) => { ok: boolean; error?: string; provider?: ByokProviderConfig };
@@ -57,7 +61,10 @@ interface SettingsViewProps {
     draft: ByokProviderDraft,
   ) => { ok: boolean; error?: string; provider?: ByokProviderConfig };
   onToggleByokProvider?: (id: string, enabled?: boolean) => void;
+  onClearByokProviderKey?: (id: string) => void;
+  onClearAllByokCredentials?: () => void;
   onDeleteByokProvider?: (id: string) => void;
+  onResetByokUsage?: () => void;
   onTestByokConnection?: (
     input: ByokConnectionTestInput,
   ) => Promise<ProviderHealthStatus>;
@@ -85,17 +92,77 @@ function isProviderActive(
   );
 }
 
-function getModelCapabilitySearchTokens(model: ModelDescriptor): string[] {
-  const tokens: string[] = [];
-  if (model.capabilities.chat) tokens.push('chat');
-  if (model.capabilities.code) tokens.push('code');
-  if (model.capabilities.reasoning) tokens.push('think', 'reasoning');
-  if (model.capabilities.vision || model.capabilities.image) tokens.push('image', 'vision');
-  if (model.capabilities.video) tokens.push('video');
-  if (model.capabilities.audio) tokens.push('audio');
-  if (model.capabilities.localExecution) tokens.push('local');
-  if (model.capabilities.streaming) tokens.push('streaming');
-  return tokens;
+type SettingsCapabilityFilterId =
+  | 'chat'
+  | 'code'
+  | 'think'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'local';
+
+interface SettingsCapabilityFilterDef {
+  id: SettingsCapabilityFilterId;
+  label: string;
+  aliases: string[];
+}
+
+const SETTINGS_CAPABILITY_FILTERS: SettingsCapabilityFilterDef[] = [
+  { id: 'chat', label: 'Chat', aliases: ['chat'] },
+  { id: 'code', label: 'Code', aliases: ['code', 'coding'] },
+  {
+    id: 'think',
+    label: 'Think',
+    aliases: ['think', 'thinking', 'reason', 'reasoning'],
+  },
+  { id: 'image', label: 'Image', aliases: ['image', 'vision'] },
+  { id: 'video', label: 'Video', aliases: ['video'] },
+  { id: 'audio', label: 'Audio', aliases: ['audio', 'voice'] },
+  { id: 'local', label: 'Local', aliases: ['local', 'offline'] },
+];
+
+const EXACT_CAPABILITY_KEYWORD_MAP = new Map<string, SettingsCapabilityFilterId>(
+  SETTINGS_CAPABILITY_FILTERS.flatMap((def) =>
+    def.aliases.map((alias) => [alias, def.id] as const),
+  ),
+);
+
+function hasModelCapability(
+  model: ModelDescriptor,
+  capability: SettingsCapabilityFilterId,
+): boolean {
+  switch (capability) {
+    case 'chat':
+      return model.capabilities.chat;
+    case 'code':
+      return model.capabilities.code;
+    case 'think':
+      return model.capabilities.reasoning;
+    case 'image':
+      return Boolean(model.capabilities.image || model.capabilities.vision);
+    case 'video':
+      return Boolean(model.capabilities.video);
+    case 'audio':
+      return Boolean(model.capabilities.audio);
+    case 'local':
+      return model.capabilities.localExecution;
+  }
+}
+
+function hasByokCapability(
+  provider: ByokProviderConfig,
+  capability: SettingsCapabilityFilterId,
+): boolean {
+  if (capability === 'local') {
+    return false;
+  }
+  return provider.capabilities.includes(capability);
+}
+
+function getModelCapabilityLabels(models: ModelDescriptor[]): string[] {
+  return SETTINGS_CAPABILITY_FILTERS.filter((def) =>
+    models.some((model) => hasModelCapability(model, def.id)),
+  ).map((def) => def.label);
 }
 
 function matchesSearchTerms(
@@ -110,16 +177,35 @@ function matchesSearchTerms(
   return terms.every((term) => haystack.includes(term));
 }
 
-function getByokCapabilitySearchTokens(capabilities: ByokCapabilityTag[]): string[] {
-  const tokens: string[] = [];
-  for (const tag of capabilities) {
-    tokens.push(tag);
-    const label = BYOK_CAPABILITY_OPTIONS.find((opt) => opt.id === tag)?.label;
-    if (label) tokens.push(label);
-    if (tag === 'think') tokens.push('reasoning');
-    if (tag === 'image') tokens.push('vision');
+function parseProviderSearchQuery(
+  rawQuery: string,
+  selectedCapabilities: SettingsCapabilityFilterId[],
+): {
+  requiredCapabilities: SettingsCapabilityFilterId[];
+  textTerms: string[];
+} {
+  const requiredSet = new Set<SettingsCapabilityFilterId>(selectedCapabilities);
+  const textTerms: string[] = [];
+  const rawTokens = rawQuery
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  for (const token of rawTokens) {
+    const cleanToken = token.replace(/^(?:tag:|#)/, '');
+    const exactCapability = EXACT_CAPABILITY_KEYWORD_MAP.get(cleanToken);
+    if (exactCapability) {
+      requiredSet.add(exactCapability);
+    } else if (cleanToken) {
+      textTerms.push(cleanToken);
+    }
   }
-  return tokens;
+
+  return {
+    requiredCapabilities: Array.from(requiredSet),
+    textTerms,
+  };
 }
 
 export function SettingsView({
@@ -133,10 +219,14 @@ export function SettingsView({
   serverProxyStatus,
   isCheckingProxy,
   byokProviders = [],
+  byokUsage = {},
   onAddByokProvider,
   onUpdateByokProvider,
   onToggleByokProvider,
+  onClearByokProviderKey,
+  onClearAllByokCredentials,
   onDeleteByokProvider,
+  onResetByokUsage,
   onTestByokConnection,
   onSetProviderEnabled,
   onUpdateOllamaConfig,
@@ -159,6 +249,7 @@ export function SettingsView({
   const [byokBaseUrl, setByokBaseUrl] = useState(defaultPreset.defaultBaseUrl);
   const [byokModelId, setByokModelId] = useState('');
   const [byokApiKey, setByokApiKey] = useState('');
+  const [byokRememberOnDevice, setByokRememberOnDevice] = useState(false);
   const [showByokKey, setShowByokKey] = useState(false);
   const [byokCapabilities, setByokCapabilities] = useState<ByokCapabilityTag[]>([
     'chat',
@@ -169,6 +260,11 @@ export function SettingsView({
     useState<ProviderHealthStatus | null>(null);
   const [isTestingByok, setIsTestingByok] = useState(false);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
+  const [selectedCapabilityFilters, setSelectedCapabilityFilters] = useState<
+    SettingsCapabilityFilterId[]
+  >([]);
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+  const [highlightedSuggestionIndex, setHighlightedSuggestionIndex] = useState(0);
 
   useEffect(() => {
     setDraftOllamaUrl(ollamaBaseUrl);
@@ -179,31 +275,123 @@ export function SettingsView({
   const ollamaEnabled = isProviderActive(availableModels, 'local-ollama');
   const proxyEnabled = isProviderActive(availableModels, 'server-proxy');
 
-  const ollamaDescriptor = availableModels.find(
-    (model) => model.providerId === 'local-ollama',
+  const demoModels = useMemo(
+    () => availableModels.filter((m) => m.providerId === 'mock-demo'),
+    [availableModels],
   );
-  const proxyDescriptor = availableModels.find(
-    (model) => model.providerId === 'server-proxy',
+  const ollamaModels = useMemo(
+    () => availableModels.filter((m) => m.providerId === 'local-ollama'),
+    [availableModels],
   );
+  const proxyModels = useMemo(
+    () => availableModels.filter((m) => m.providerId === 'server-proxy'),
+    [availableModels],
+  );
+
+  const ollamaDescriptor = ollamaModels[0];
+  const proxyDescriptor = proxyModels[0];
   const ggufPlanned = availableModels.find(
     (model) => model.providerId === 'local-gguf',
   );
 
-  const normalizedSearchTerms = useMemo(
-    () =>
-      modelSearchQuery
-        .trim()
-        .toLowerCase()
-        .split(/\s+/)
-        .filter(Boolean),
-    [modelSearchQuery],
+  const { requiredCapabilities, textTerms } = useMemo(
+    () => parseProviderSearchQuery(modelSearchQuery, selectedCapabilityFilters),
+    [modelSearchQuery, selectedCapabilityFilters],
   );
 
+  const isFilteringActive =
+    requiredCapabilities.length > 0 || textTerms.length > 0;
+
+  const lastQueryToken = useMemo(() => {
+    const trimmed = modelSearchQuery.trimStart();
+    if (!trimmed || /\s$/.test(trimmed)) return '';
+    const parts = trimmed.toLowerCase().split(/\s+/);
+    const rawLast = parts[parts.length - 1] ?? '';
+    return rawLast.replace(/^(?:tag:|#)/, '');
+  }, [modelSearchQuery]);
+
+  const capabilitySuggestions = useMemo(() => {
+    if (!lastQueryToken) return [];
+    return SETTINGS_CAPABILITY_FILTERS.filter(
+      (def) =>
+        !selectedCapabilityFilters.includes(def.id) &&
+        (def.id.startsWith(lastQueryToken) ||
+          def.label.toLowerCase().startsWith(lastQueryToken) ||
+          def.aliases.some((alias) => alias.startsWith(lastQueryToken))),
+    ).map((def) => {
+      const byokMatches = byokProviders.filter((p) =>
+        hasByokCapability(p, def.id),
+      ).length;
+      const modularGroups: ModelDescriptor[][] = [
+        demoModels,
+        ollamaModels,
+        proxyModels,
+        ...(ggufPlanned ? [[ggufPlanned]] : []),
+      ];
+      const modularMatches = modularGroups.filter((group) =>
+        group.some((m) => hasModelCapability(m, def.id)),
+      ).length;
+      return {
+        ...def,
+        matchCount: byokMatches + modularMatches,
+      };
+    });
+  }, [
+    byokProviders,
+    demoModels,
+    ggufPlanned,
+    lastQueryToken,
+    ollamaModels,
+    proxyModels,
+    selectedCapabilityFilters,
+  ]);
+
+  const isSuggestionsVisible =
+    isSearchFocused && capabilitySuggestions.length > 0;
+
+  useEffect(() => {
+    setHighlightedSuggestionIndex(0);
+  }, [lastQueryToken, capabilitySuggestions.length]);
+
+  const toggleCapabilityFilter = (capId: SettingsCapabilityFilterId) => {
+    setSelectedCapabilityFilters((prev) =>
+      prev.includes(capId)
+        ? prev.filter((item) => item !== capId)
+        : [...prev, capId],
+    );
+  };
+
+  const applyCapabilitySuggestion = (capId: SettingsCapabilityFilterId) => {
+    setSelectedCapabilityFilters((prev) =>
+      prev.includes(capId) ? prev : [...prev, capId],
+    );
+    setModelSearchQuery((prev) => {
+      const parts = prev.trim().split(/\s+/).filter(Boolean);
+      if (parts.length <= 1) return '';
+      parts.pop();
+      return parts.join(' ');
+    });
+  };
+
+  const clearAllModelFilters = () => {
+    setModelSearchQuery('');
+    setSelectedCapabilityFilters([]);
+  };
+
   const filteredByokProviders = useMemo(() => {
-    if (normalizedSearchTerms.length === 0) return byokProviders;
+    if (!isFilteringActive) return byokProviders;
     return byokProviders.filter((provider) => {
+      if (
+        !requiredCapabilities.every((cap) => hasByokCapability(provider, cap))
+      ) {
+        return false;
+      }
       const presetLabel =
-        BYOK_PRESETS.find((preset) => preset.id === provider.presetId)?.label ?? 'Custom';
+        BYOK_PRESETS.find((preset) => preset.id === provider.presetId)?.label ??
+        'Custom';
+      const capabilityLabels = provider.capabilities.map(
+        (tag) => BYOK_CAPABILITY_OPTIONS.find((opt) => opt.id === tag)?.label ?? tag,
+      );
       return matchesSearchTerms(
         [
           provider.displayName,
@@ -212,102 +400,98 @@ export function SettingsView({
           presetLabel,
           provider.baseUrl,
           provider.enabled ? 'active enabled' : 'inactive disabled',
-          ...getByokCapabilitySearchTokens(provider.capabilities),
+          ...provider.capabilities,
+          ...capabilityLabels,
         ],
-        normalizedSearchTerms,
+        textTerms,
       );
     });
-  }, [byokProviders, normalizedSearchTerms]);
+  }, [byokProviders, isFilteringActive, requiredCapabilities, textTerms]);
 
   const showDemoCard = useMemo(() => {
-    const demoModels = availableModels.filter((m) => m.providerId === 'mock-demo');
+    const capableModels = demoModels.filter((m) =>
+      requiredCapabilities.every((cap) => hasModelCapability(m, cap)),
+    );
+    if (capableModels.length === 0) return false;
     return matchesSearchTerms(
       [
         'EFER Demo Provider',
         'mock-demo',
         'demo',
-        'local',
         demoEnabled ? 'enabled active' : 'disabled',
-        ...demoModels.flatMap((m) => [
-          m.displayName,
-          m.id,
-          m.shortDescription,
-          ...getModelCapabilitySearchTokens(m),
-        ]),
+        ...getModelCapabilityLabels(capableModels),
+        ...capableModels.flatMap((m) => [m.displayName, m.id]),
       ],
-      normalizedSearchTerms,
+      textTerms,
     );
-  }, [availableModels, demoEnabled, normalizedSearchTerms]);
+  }, [demoEnabled, demoModels, requiredCapabilities, textTerms]);
 
   const showOllamaCard = useMemo(() => {
-    const ollamaModels = availableModels.filter((m) => m.providerId === 'local-ollama');
+    const capableModels = ollamaModels.filter((m) =>
+      requiredCapabilities.every((cap) => hasModelCapability(m, cap)),
+    );
+    if (capableModels.length === 0) return false;
     return matchesSearchTerms(
       [
         'Local Ollama',
         'local-ollama',
         'ollama',
-        'local',
         ollamaModelName,
         draftOllamaModel,
         ollamaBaseUrl,
         ollamaEnabled ? 'enabled active' : 'disabled',
-        ...ollamaModels.flatMap((m) => [
-          m.displayName,
-          m.id,
-          m.shortDescription,
-          ...getModelCapabilitySearchTokens(m),
-        ]),
+        ...getModelCapabilityLabels(capableModels),
+        ...capableModels.flatMap((m) => [m.displayName, m.id]),
       ],
-      normalizedSearchTerms,
+      textTerms,
     );
   }, [
-    availableModels,
     draftOllamaModel,
-    normalizedSearchTerms,
     ollamaBaseUrl,
     ollamaEnabled,
     ollamaModelName,
+    ollamaModels,
+    requiredCapabilities,
+    textTerms,
   ]);
 
   const showProxyCard = useMemo(() => {
-    const proxyModels = availableModels.filter((m) => m.providerId === 'server-proxy');
+    const capableModels = proxyModels.filter((m) =>
+      requiredCapabilities.every((cap) => hasModelCapability(m, cap)),
+    );
+    if (capableModels.length === 0) return false;
     return matchesSearchTerms(
       [
         'Server Proxy',
         'server-proxy',
         '/api/chat',
         'proxy',
-        'gemini',
-        'groq',
-        'openrouter',
         proxyEnabled ? 'enabled active' : 'disabled',
-        ...proxyModels.flatMap((m) => [
-          m.displayName,
-          m.id,
-          m.shortDescription,
-          ...getModelCapabilitySearchTokens(m),
-        ]),
+        ...getModelCapabilityLabels(capableModels),
+        ...capableModels.flatMap((m) => [m.displayName, m.id]),
       ],
-      normalizedSearchTerms,
+      textTerms,
     );
-  }, [availableModels, normalizedSearchTerms, proxyEnabled]);
+  }, [proxyEnabled, proxyModels, requiredCapabilities, textTerms]);
 
   const showGgufCard = useMemo(() => {
     if (!ggufPlanned) return false;
+    if (!requiredCapabilities.every((cap) => hasModelCapability(ggufPlanned, cap))) {
+      return false;
+    }
     return matchesSearchTerms(
       [
         ggufPlanned.displayName,
         ggufPlanned.id,
-        ggufPlanned.shortDescription,
         'local-gguf',
         'gguf',
         'wasm',
         'roadmap',
-        ...getModelCapabilitySearchTokens(ggufPlanned),
+        ...getModelCapabilityLabels([ggufPlanned]),
       ],
-      normalizedSearchTerms,
+      textTerms,
     );
-  }, [ggufPlanned, normalizedSearchTerms]);
+  }, [ggufPlanned, requiredCapabilities, textTerms]);
 
   const totalModularCount = ggufPlanned ? 4 : 3;
   const visibleModularCount =
@@ -315,6 +499,25 @@ export function SettingsView({
     Number(showOllamaCard) +
     Number(showProxyCard) +
     Number(showGgufCard);
+
+  const { totalByokMessages, maxByokMessages, hasAnySavedByokKeys } = useMemo(() => {
+    let total = 0;
+    let max = 0;
+    let hasKeys = false;
+    for (const provider of byokProviders) {
+      if (provider.apiKey.trim().length > 0) {
+        hasKeys = true;
+      }
+      const count = byokUsage[provider.id]?.totalMessages ?? 0;
+      total += count;
+      if (count > max) max = count;
+    }
+    return {
+      totalByokMessages: total,
+      maxByokMessages: max,
+      hasAnySavedByokKeys: hasKeys,
+    };
+  }, [byokProviders, byokUsage]);
 
   const handleToggleProvider = (
     providerId: 'mock-demo' | 'local-ollama' | 'server-proxy',
@@ -389,6 +592,7 @@ export function SettingsView({
     setByokBaseUrl(preset.defaultBaseUrl);
     setByokModelId('');
     setByokApiKey('');
+    setByokRememberOnDevice(false);
     setShowByokKey(false);
     setByokCapabilities(['chat', 'code']);
     setByokFormError(null);
@@ -401,14 +605,20 @@ export function SettingsView({
   };
 
   const openEditByokForm = (provider: ByokProviderConfig) => {
+    const supportedTags = provider.capabilities.filter((tag) =>
+      BYOK_CAPABILITY_OPTIONS.some(
+        (opt) => opt.id === tag && opt.supportedInBrowserAdapter,
+      ),
+    );
     setEditingByokId(provider.id);
     setByokPresetId(provider.presetId);
     setByokDisplayName(provider.displayName);
     setByokBaseUrl(provider.baseUrl);
     setByokModelId(provider.modelId);
     setByokApiKey(provider.apiKey);
+    setByokRememberOnDevice(Boolean(provider.rememberKeyOnDevice));
     setShowByokKey(false);
-    setByokCapabilities(provider.capabilities);
+    setByokCapabilities(supportedTags.length > 0 ? supportedTags : ['chat']);
     setByokFormError(null);
     setByokTestStatus(null);
     setIsByokFormOpen(true);
@@ -460,6 +670,7 @@ export function SettingsView({
       modelId: byokModelId,
       apiKey: byokApiKey,
       capabilities: byokCapabilities,
+      rememberKeyOnDevice: byokRememberOnDevice,
     };
 
     if (editingByokId && onUpdateByokProvider) {
@@ -531,55 +742,197 @@ export function SettingsView({
               Browser BYOK &amp; Server Proxy Boundary
             </p>
             <p>
-              Custom BYOK keys stay strictly in your browser&apos;s{' '}
+              Provider config metadata lives in{' '}
               <code className="font-mono text-text-primary">localStorage</code>{' '}
-              (<code className="font-mono text-text-primary">efer-byok-providers-v1</code>) and
-              connect directly from your browser—never transmitted to{' '}
+              (<code className="font-mono text-text-primary">efer-byok-providers-v1</code>), while
+              API keys are separated into{' '}
+              <code className="font-mono text-text-primary">sessionStorage</code>{' '}
+              (<code className="font-mono text-text-primary">{BYOK_CREDENTIALS_STORAGE_KEY}</code>)
+              by default and clear when the tab closes unless you opt into{' '}
+              <span className="font-medium text-text-primary">
+                Remember API key on this device
+              </span>
+              . Requests go directly from your browser with redirects blocked—never through{' '}
               <code className="font-mono text-text-primary">/api/chat</code> or{' '}
-              <code className="font-mono text-text-primary">server.js</code>. Server Proxy
-              credentials remain strictly in backend environment variables.
+              <code className="font-mono text-text-primary">server.js</code>. Browser storage is
+              not a secure vault: shared devices, XSS, malicious extensions, or same-origin scripts
+              can read stored keys. Server Proxy keys remain strictly in backend environment variables.
             </p>
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <label htmlFor="efer-settings-model-search" className="sr-only">
-            Search saved BYOK providers and local models
-          </label>
-          <div className="flex items-center gap-2 h-10 px-3 rounded-[12px] bg-card border border-border focus-within:border-accent transition-colors">
-            <Search className="w-4 h-4 text-text-secondary shrink-0" aria-hidden="true" />
-            <input
-              id="efer-settings-model-search"
-              type="search"
-              value={modelSearchQuery}
-              onChange={(event) => setModelSearchQuery(event.target.value)}
-              placeholder="Search saved BYOK providers or local models by name or capability (e.g. think, code, local)..."
-              className="flex-1 min-w-0 h-full bg-transparent text-xs sm:text-sm text-text-primary placeholder:text-placeholder focus:outline-none"
-            />
-            {modelSearchQuery.trim().length > 0 && (
-              <button
-                type="button"
-                aria-label="Clear model search"
-                onClick={() => setModelSearchQuery('')}
-                className="inline-flex items-center justify-center w-6 h-6 rounded-[7px] text-text-secondary hover:text-text-primary hover:bg-card-subtle transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+        <div className="space-y-2.5">
+          <div className="relative">
+            <label htmlFor="efer-settings-model-search" className="sr-only">
+              Search saved BYOK providers and local models
+            </label>
+            <div className="flex items-center gap-2 h-10 px-3 rounded-[12px] bg-card border border-border focus-within:border-accent transition-colors">
+              <Search className="w-4 h-4 text-text-secondary shrink-0" aria-hidden="true" />
+              <input
+                id="efer-settings-model-search"
+                type="search"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={isSuggestionsVisible}
+                aria-controls="efer-capability-suggestions"
+                value={modelSearchQuery}
+                onFocus={() => setIsSearchFocused(true)}
+                onBlur={() => setIsSearchFocused(false)}
+                onChange={(event) => {
+                  setModelSearchQuery(event.target.value);
+                  setIsSearchFocused(true);
+                }}
+                onKeyDown={(event) => {
+                  if (!isSuggestionsVisible) {
+                    if (event.key === 'Escape' && modelSearchQuery) {
+                      event.preventDefault();
+                      setModelSearchQuery('');
+                    }
+                    return;
+                  }
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    setHighlightedSuggestionIndex(
+                      (prev) => (prev + 1) % capabilitySuggestions.length,
+                    );
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    setHighlightedSuggestionIndex(
+                      (prev) =>
+                        (prev - 1 + capabilitySuggestions.length) %
+                        capabilitySuggestions.length,
+                    );
+                  } else if (event.key === 'Enter') {
+                    const selectedSuggestion =
+                      capabilitySuggestions[highlightedSuggestionIndex];
+                    if (selectedSuggestion) {
+                      event.preventDefault();
+                      applyCapabilitySuggestion(selectedSuggestion.id);
+                    }
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setIsSearchFocused(false);
+                  }
+                }}
+                placeholder="Search saved BYOK providers or local models by name or capability (e.g. code, think, image)..."
+                className="flex-1 min-w-0 h-full bg-transparent text-xs sm:text-sm text-text-primary placeholder:text-placeholder focus:outline-none"
+              />
+              {modelSearchQuery.trim().length > 0 && (
+                <button
+                  type="button"
+                  aria-label="Clear model search"
+                  onClick={() => setModelSearchQuery('')}
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-[7px] text-text-secondary hover:text-text-primary hover:bg-card-subtle transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {isSuggestionsVisible && (
+              <div
+                id="efer-capability-suggestions"
+                role="listbox"
+                aria-label="Capability tag suggestions"
+                className="mt-1.5 p-1.5 rounded-[12px] bg-card border border-border shadow-md space-y-0.5"
               >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+                <div className="px-2 py-1 text-[11px] font-medium text-text-secondary">
+                  Capability suggestions
+                </div>
+                {capabilitySuggestions.map((suggestion, index) => {
+                  const isHighlighted = index === highlightedSuggestionIndex;
+                  return (
+                    <button
+                      key={suggestion.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isHighlighted}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyCapabilitySuggestion(suggestion.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-xs text-left transition-colors ${
+                        isHighlighted
+                          ? 'bg-accent-soft text-text-primary'
+                          : 'text-text-secondary hover:bg-card-subtle hover:text-text-primary'
+                      }`}
+                    >
+                      <span>
+                        Filter by capability:{' '}
+                        <span className="font-semibold text-text-primary">
+                          {suggestion.label}
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-text-secondary whitespace-nowrap shrink-0">
+                        {suggestion.matchCount}{' '}
+                        {suggestion.matchCount === 1 ? 'provider' : 'providers'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
-          {normalizedSearchTerms.length > 0 && (
-            <p className="text-[11px] font-mono tabular-nums text-text-secondary px-0.5">
-              Showing {filteredByokProviders.length} of {byokProviders.length} custom APIs ·{' '}
-              {visibleModularCount} of {totalModularCount} modular providers
-            </p>
-          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              role="group"
+              aria-label="Filter providers by capability tag"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                aria-pressed={selectedCapabilityFilters.length === 0}
+                onClick={() => setSelectedCapabilityFilters([])}
+                className={`h-7 px-2.5 rounded-[9px] border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+                  selectedCapabilityFilters.length === 0
+                    ? 'bg-accent-soft border-accent text-text-primary'
+                    : 'bg-card border-border text-text-secondary hover:text-text-primary'
+                }`}
+              >
+                All
+              </button>
+              {SETTINGS_CAPABILITY_FILTERS.map((cap) => {
+                const isSelected = selectedCapabilityFilters.includes(cap.id);
+                return (
+                  <button
+                    key={cap.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => toggleCapabilityFilter(cap.id)}
+                    className={`h-7 px-2.5 rounded-[9px] border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+                      isSelected
+                        ? 'bg-accent-soft border-accent text-text-primary'
+                        : 'bg-card border-border text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    {cap.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {isFilteringActive && (
+              <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-text-secondary">
+                <span>
+                  {filteredByokProviders.length}/{byokProviders.length} custom ·{' '}
+                  {visibleModularCount}/{totalModularCount} modular
+                </span>
+                <button
+                  type="button"
+                  onClick={clearAllModelFilters}
+                  className="text-accent hover:underline font-sans font-medium whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  Reset
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Custom APIs (BYOK) Manager */}
         <section aria-labelledby="efer-byok-heading" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="space-y-0.5">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <KeyRound className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
                 <h3
                   id="efer-byok-heading"
@@ -589,10 +942,55 @@ export function SettingsView({
                 </h3>
                 <span className="text-xs text-text-secondary font-mono tabular-nums">
                   {byokProviders.filter((p) => p.enabled).length} active
+                  {byokProviders.length > 0 && (
+                    <>
+                      {' · '}
+                      {totalByokMessages} {totalByokMessages === 1 ? 'message' : 'messages'} sent
+                    </>
+                  )}
                 </span>
+                {totalByokMessages > 0 && onResetByokUsage && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetByokUsage();
+                      toast?.showToast({
+                        title: 'Usage cleared',
+                        message: 'Custom API message counts were reset.',
+                        variant: 'info',
+                        dedupeKey: 'byok-usage-reset',
+                      });
+                    }}
+                    className="text-xs font-medium text-accent hover:underline whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    Reset counts
+                  </button>
+                )}
+                {hasAnySavedByokKeys && onClearAllByokCredentials && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearAllByokCredentials();
+                      if (isByokFormOpen) {
+                        setByokApiKey('');
+                        setByokRememberOnDevice(false);
+                      }
+                      toast?.showToast({
+                        title: 'Credentials cleared',
+                        message: 'All saved BYOK API keys were cleared from browser storage.',
+                        variant: 'info',
+                        dedupeKey: 'byok-clear-all-keys',
+                      });
+                    }}
+                    className="text-xs font-medium text-danger hover:underline whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    Clear all saved credentials
+                  </button>
+                )}
               </div>
               <p className="text-xs text-text-secondary">
-                Connect OpenAI-compatible endpoints or Google Gemini REST directly from your browser.
+                Connect OpenAI-compatible endpoints or Google Gemini REST directly from your browser
+                when supported by the provider&apos;s CORS policy.
               </p>
             </div>
 
@@ -626,12 +1024,12 @@ export function SettingsView({
               onSubmit={handleSaveByokSubmit}
               className="p-4 rounded-card bg-card border border-border space-y-4"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold text-text-primary">
                   {editingByokId ? 'Edit Custom API' : 'Add Custom API'}
                 </h4>
                 <span className="text-[11px] font-mono text-text-secondary">
-                  Stored locally in efer-byok-providers-v1
+                  Config in localStorage · Key in sessionStorage by default
                 </span>
               </div>
 
@@ -768,7 +1166,9 @@ export function SettingsView({
                   aria-label="Capability tags"
                   className="flex flex-wrap items-center gap-1.5"
                 >
-                  {BYOK_CAPABILITY_OPTIONS.map((tag) => {
+                  {BYOK_CAPABILITY_OPTIONS.filter(
+                    (tag) => tag.supportedInBrowserAdapter,
+                  ).map((tag) => {
                     const isSelected = byokCapabilities.includes(tag.id);
                     return (
                       <button
@@ -787,6 +1187,33 @@ export function SettingsView({
                     );
                   })}
                 </div>
+                <p className="text-[11px] text-text-secondary">
+                  Browser BYOK currently supports text streaming (Chat, Code, Think). Image, video,
+                  and audio generation endpoints are not implemented yet.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-[10px] bg-bg border border-border space-y-1">
+                <label
+                  htmlFor="efer-byok-remember"
+                  className="inline-flex items-center gap-2 text-xs font-medium text-text-primary cursor-pointer"
+                >
+                  <input
+                    id="efer-byok-remember"
+                    type="checkbox"
+                    checked={byokRememberOnDevice}
+                    onChange={(event) => setByokRememberOnDevice(event.target.checked)}
+                    className="w-3.5 h-3.5 accent-accent rounded border-border"
+                  />
+                  <span>Remember API key on this device</span>
+                </label>
+                <p className="text-[11px] text-text-secondary leading-relaxed pl-5">
+                  Keys default to <code className="font-mono text-text-primary">sessionStorage</code>{' '}
+                  ({BYOK_CREDENTIALS_STORAGE_KEY}) and clear when this tab closes. Enabling this
+                  persists the key in <code className="font-mono text-text-primary">localStorage</code>{' '}
+                  across restarts—less private on shared devices, and browser storage is not a secure
+                  vault against XSS or extensions.
+                </p>
               </div>
 
               {byokFormError && (
@@ -867,14 +1294,14 @@ export function SettingsView({
           ) : filteredByokProviders.length === 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-card bg-card border border-border text-xs text-text-secondary">
               <span>
-                No saved custom APIs match &ldquo;{modelSearchQuery.trim()}&rdquo;.
+                No saved custom APIs match the current filter.
               </span>
               <button
                 type="button"
-                onClick={() => setModelSearchQuery('')}
+                onClick={clearAllModelFilters}
                 className="inline-flex items-center h-8 px-2.5 rounded-[9px] border border-border bg-card-subtle text-xs font-medium text-text-primary hover:border-accent transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
               >
-                Clear search
+                Clear filters
               </button>
             </div>
           ) : (
@@ -883,6 +1310,17 @@ export function SettingsView({
                 const presetLabel =
                   BYOK_PRESETS.find((p) => p.id === provider.presetId)?.label ?? 'Custom';
                 const registryModelId = toByokRegistryModelId(provider.id);
+                const hasKey = provider.apiKey.trim().length > 0;
+                const providerUsage = byokUsage[provider.id];
+                const messageCount = providerUsage?.totalMessages ?? 0;
+                const sharePercent =
+                  totalByokMessages > 0
+                    ? Math.round((messageCount / totalByokMessages) * 100)
+                    : 0;
+                const barWidthPercent =
+                  maxByokMessages > 0 && messageCount > 0
+                    ? Math.max(8, Math.round((messageCount / maxByokMessages) * 100))
+                    : 0;
                 return (
                   <li
                     key={provider.id}
@@ -904,20 +1342,33 @@ export function SettingsView({
                             {provider.baseUrl}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>Key {maskApiKey(provider.apiKey)}</span>
+                          {hasKey ? (
+                            <span>
+                              Key {maskApiKey(provider.apiKey)} (
+                              {provider.rememberKeyOnDevice ? 'Remembered on device' : 'Session only'})
+                            </span>
+                          ) : (
+                            <span className="text-warning">Key cleared (inactive)</span>
+                          )}
                           <span aria-hidden="true">·</span>
-                          <span>{provider.enabled ? 'Active' : 'Inactive'}</span>
+                          <span>{provider.enabled && hasKey ? 'Active' : 'Inactive'}</span>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           role="switch"
-                          aria-checked={provider.enabled}
+                          disabled={!hasKey}
+                          aria-checked={provider.enabled && hasKey}
                           aria-label={`Toggle ${provider.displayName}`}
+                          title={
+                            hasKey
+                              ? undefined
+                              : 'Re-enter an API key in Edit to activate this provider'
+                          }
                           onClick={() => {
-                            if (!onToggleByokProvider) return;
+                            if (!onToggleByokProvider || !hasKey) return;
                             const nextState = !provider.enabled;
                             onToggleByokProvider(provider.id, nextState);
                             toast?.showToast({
@@ -927,22 +1378,44 @@ export function SettingsView({
                               dedupeKey: `byok-toggle-${provider.id}`,
                             });
                           }}
-                          className={`h-8 px-2.5 rounded-[10px] border text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
-                            provider.enabled
+                          className={`h-8 px-2.5 rounded-[10px] border text-xs font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-accent ${
+                            provider.enabled && hasKey
                               ? 'bg-accent-soft border-accent text-text-primary'
                               : 'bg-card-subtle border-border text-text-secondary hover:text-text-primary'
                           }`}
                         >
-                          {provider.enabled ? 'Active' : 'Inactive'}
+                          {provider.enabled && hasKey ? 'Active' : 'Inactive'}
                         </button>
 
-                        {provider.enabled && (
+                        {provider.enabled && hasKey && (
                           <button
                             type="button"
                             onClick={() => onSelectModelAndReturn(registryModelId)}
                             className="inline-flex items-center h-8 px-2.5 rounded-[10px] bg-accent-soft border border-accent text-xs font-medium text-text-primary hover:bg-accent hover:text-accent-text transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
                           >
                             Use in Chat
+                          </button>
+                        )}
+
+                        {hasKey && onClearByokProviderKey && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClearByokProviderKey(provider.id);
+                              if (editingByokId === provider.id) {
+                                setByokApiKey('');
+                                setByokRememberOnDevice(false);
+                              }
+                              toast?.showToast({
+                                title: 'API key cleared',
+                                message: `Cleared API key for "${provider.displayName}".`,
+                                variant: 'info',
+                                dedupeKey: `byok-clear-key-${provider.id}`,
+                              });
+                            }}
+                            className="inline-flex items-center h-8 px-2.5 rounded-[10px] border border-border bg-card-subtle text-xs font-medium text-text-secondary hover:text-danger hover:border-danger/40 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+                          >
+                            Clear API key
                           </button>
                         )}
 
@@ -993,6 +1466,63 @@ export function SettingsView({
                         );
                       })}
                     </div>
+
+                    <div className="pt-2.5 border-t border-border/70 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+                        <span>Messages sent</span>
+                        <span className="font-mono tabular-nums font-semibold text-text-primary">
+                          {messageCount}
+                        </span>
+                        {totalByokMessages > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              {sharePercent}% share
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <svg
+                          width={96}
+                          height={6}
+                          viewBox="0 0 96 6"
+                          role="progressbar"
+                          aria-label={`Usage bar for ${provider.displayName}: ${messageCount} ${
+                            messageCount === 1 ? 'message' : 'messages'
+                          }`}
+                          aria-valuenow={messageCount}
+                          aria-valuemin={0}
+                          aria-valuemax={Math.max(1, maxByokMessages)}
+                          className="shrink-0"
+                        >
+                          <rect
+                            x={0}
+                            y={0}
+                            width={96}
+                            height={6}
+                            rx={3}
+                            fill="var(--efer-card-subtle)"
+                          />
+                          {barWidthPercent > 0 && (
+                            <rect
+                              x={0}
+                              y={0}
+                              width={Math.round((barWidthPercent / 100) * 96)}
+                              height={6}
+                              rx={3}
+                              fill="var(--efer-accent)"
+                            />
+                          )}
+                        </svg>
+
+                        <ByokUsageSparkline
+                          providerName={provider.displayName}
+                          usage={providerUsage}
+                        />
+                      </div>
+                    </div>
                   </li>
                 );
               })}
@@ -1031,6 +1561,9 @@ export function SettingsView({
                 <p className="text-xs text-text-secondary leading-relaxed">
                   Local simulated streaming adapter for testing prompts, intent classification,
                   stop/abort, and fallback consent without external network traffic.
+                </p>
+                <p className="text-[11px] font-mono text-text-secondary">
+                  Capabilities: {getModelCapabilityLabels(demoModels).join(' · ')}
                 </p>
               </div>
 
@@ -1073,6 +1606,9 @@ export function SettingsView({
                   Connects directly from your browser to a local Ollama daemon over HTTP/HTTPS
                   (requires <code className="font-mono text-text-primary">OLLAMA_ORIGINS</code>{' '}
                   CORS permission on the device running Ollama).
+                </p>
+                <p className="text-[11px] font-mono text-text-secondary">
+                  Capabilities: {getModelCapabilityLabels(ollamaModels).join(' · ')}
                 </p>
               </div>
 
@@ -1230,6 +1766,9 @@ export function SettingsView({
                   when hosted with a backend server holding environment API keys. Static-only
                   deployments report no backend without failing.
                 </p>
+                <p className="text-[11px] font-mono text-text-secondary">
+                  Capabilities: {getModelCapabilityLabels(proxyModels).join(' · ')}
+                </p>
               </div>
 
               <button
@@ -1325,20 +1864,23 @@ export function SettingsView({
                 <span className="font-mono">Roadmap</span>
               </div>
               <p className="text-xs text-text-secondary">{ggufPlanned.shortDescription}</p>
+              <p className="text-[11px] font-mono text-text-secondary">
+                Capabilities: {getModelCapabilityLabels([ggufPlanned]).join(' · ')}
+              </p>
             </div>
           )}
 
           {visibleModularCount === 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-card bg-card border border-border text-xs text-text-secondary">
               <span>
-                No local or built-in providers match &ldquo;{modelSearchQuery.trim()}&rdquo;.
+                No local or built-in providers match the current filter.
               </span>
               <button
                 type="button"
-                onClick={() => setModelSearchQuery('')}
+                onClick={clearAllModelFilters}
                 className="inline-flex items-center h-8 px-2.5 rounded-[9px] border border-border bg-card-subtle text-xs font-medium text-text-primary hover:border-accent transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
               >
-                Clear search
+                Clear filters
               </button>
             </div>
           )}
@@ -1430,12 +1972,20 @@ export function SettingsView({
               HTTP/HTTPS.
             </li>
             <li>
-              Custom BYOK APIs store credentials only in browser{' '}
+              Custom BYOK APIs store non-secret provider metadata in{' '}
               <code className="font-mono text-text-primary">localStorage</code> (
               <code className="font-mono text-text-primary">efer-byok-providers-v1</code>) and
-              call your configured provider URL directly without passing keys through{' '}
+              keep API keys in <code className="font-mono text-text-primary">sessionStorage</code> (
+              <code className="font-mono text-text-primary">{BYOK_CREDENTIALS_STORAGE_KEY}</code>)
+              by default unless you explicitly enable &ldquo;Remember API key on this device&rdquo;
+              (<code className="font-mono text-text-primary">localStorage</code>). Requests go
+              directly from your browser with redirects rejected (
+              <code className="font-mono text-text-primary">redirect: &apos;error&apos;</code>) and
+              never pass keys through{' '}
               <code className="font-mono text-text-primary">/api/chat</code> or{' '}
-              <code className="font-mono text-text-primary">server.js</code>.
+              <code className="font-mono text-text-primary">server.js</code>. Browser storage is
+              isolated by origin/profile but is not a secure vault—XSS, malicious extensions, or
+              same-origin scripts may read stored keys.
             </li>
             <li>
               Enabling Server Proxy transmits prompts to your backend{' '}

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_HOST = '0.0.0.0';
 const MAX_CHAT_BODY_BYTES = 1_048_576; // 1 MB
+const MAX_SSE_BUFFER_BYTES = 1_048_576; // 1 MB per SSE line buffer
 const MAX_CHAT_MESSAGES = 64;
 const MAX_MESSAGE_CHARS = 64_000;
 const MAX_TOTAL_CHARS = 200_000;
@@ -25,10 +26,11 @@ const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: data:",
   "font-src 'self'",
-  "connect-src 'self' http://localhost:* http://127.0.0.1:* https://localhost:*",
+  "connect-src 'self' https: http://localhost:* http://127.0.0.1:*",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
+  "frame-ancestors 'self'",
 ].join('; ');
 
 const SECURITY_HEADERS = {
@@ -118,24 +120,58 @@ function sendJsonError(req, res, statusCode, message, extraHeaders = {}) {
   res.end(JSON.stringify({ error: message }));
 }
 
-function isAllowedSameOrigin(req) {
-  const originHeader = req.headers.origin;
-  if (!originHeader) {
-    return true;
+function resolveExpectedHost(req) {
+  const trustProxy = process.env.TRUST_PROXY === 'true';
+  const forwardedHost = trustProxy ? req.headers['x-forwarded-host'] : undefined;
+  const rawHost = Array.isArray(forwardedHost)
+    ? forwardedHost[0]
+    : forwardedHost ?? req.headers.host;
+  if (typeof rawHost !== 'string' || !rawHost.trim()) {
+    return null;
   }
-  try {
-    const originUrl = new URL(originHeader);
-    const forwardedHost = req.headers['x-forwarded-host'];
-    const hostHeader = Array.isArray(forwardedHost)
-      ? forwardedHost[0]
-      : forwardedHost ?? req.headers.host;
-    if (!hostHeader) {
-      return false;
-    }
-    return originUrl.host === hostHeader.split(',')[0].trim();
-  } catch {
+  return rawHost.split(',')[0].trim().toLowerCase();
+}
+
+function isAllowedSameOrigin(req) {
+  const fetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
+  if (fetchSite === 'cross-site') {
     return false;
   }
+
+  const expectedHost = resolveExpectedHost(req);
+  const originHeader = req.headers.origin;
+  if (originHeader) {
+    try {
+      const originUrl = new URL(originHeader);
+      if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+        return false;
+      }
+      if (!expectedHost) {
+        return false;
+      }
+      return originUrl.host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  const refererHeader = req.headers.referer;
+  if (refererHeader) {
+    try {
+      const refererUrl = new URL(refererHeader);
+      if (refererUrl.protocol !== 'http:' && refererUrl.protocol !== 'https:') {
+        return false;
+      }
+      if (!expectedHost) {
+        return false;
+      }
+      return refererUrl.host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function getClientIp(req) {
@@ -289,6 +325,10 @@ async function forwardOpenAiCompatibleStream(upstreamRes, req, res) {
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
+      if (buffer.length > MAX_SSE_BUFFER_BYTES) {
+        await reader.cancel();
+        break;
+      }
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
 
@@ -353,6 +393,10 @@ async function forwardGeminiStream(upstreamRes, req, res) {
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
+      if (buffer.length > MAX_SSE_BUFFER_BYTES) {
+        await reader.cancel();
+        break;
+      }
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
 
@@ -411,6 +455,11 @@ async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
     body = await readJsonBody(req);
   } catch (err) {
     sendJsonError(req, res, err?.statusCode ?? 400, err?.message ?? 'Invalid request body.');
+    return;
+  }
+
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    sendJsonError(req, res, 400, 'Request body must be a JSON object.');
     return;
   }
 
@@ -619,8 +668,17 @@ export function createProductionServer(
       return;
     }
 
-    if (pathname === '/api/chat' && method === 'POST') {
-      await handleProxyChat(req, res, fetchImpl, checkRateLimit);
+    if (pathname === '/api/chat') {
+      if (method === 'POST') {
+        await handleProxyChat(req, res, fetchImpl, checkRateLimit);
+        return;
+      }
+      sendJsonError(req, res, 405, 'Method Not Allowed.', { Allow: 'POST' });
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      sendJsonError(req, res, 404, 'API endpoint not found.');
       return;
     }
 

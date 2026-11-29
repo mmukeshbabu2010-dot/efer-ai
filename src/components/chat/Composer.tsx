@@ -159,6 +159,27 @@ const SECRET_PATTERN_RULES: SecretPatternRule[] = [
     replaceValue: () => '[REDACTED]',
   },
   {
+    id: 'hf-token',
+    label: 'Hugging Face Token (hf_...)',
+    testRegex: /\bhf_[A-Za-z0-9]{16,}\b/,
+    redactRegex: /\bhf_[A-Za-z0-9]{16,}\b/g,
+    replaceValue: () => '[REDACTED]',
+  },
+  {
+    id: 'pplx-key',
+    label: 'Perplexity API Key (pplx-...)',
+    testRegex: /\bpplx-[A-Za-z0-9]{16,}\b/,
+    redactRegex: /\bpplx-[A-Za-z0-9]{16,}\b/g,
+    replaceValue: () => '[REDACTED]',
+  },
+  {
+    id: 'xai-key',
+    label: 'xAI API Key (xai-...)',
+    testRegex: /\bxai-[A-Za-z0-9_-]{16,}\b/,
+    redactRegex: /\bxai-[A-Za-z0-9_-]{16,}\b/g,
+    replaceValue: () => '[REDACTED]',
+  },
+  {
     id: 'password-or-secret',
     label: 'Password or Credential Assignment',
     testRegex:
