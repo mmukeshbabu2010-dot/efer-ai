@@ -12,7 +12,6 @@ import {
   validateByokDraft,
   type ByokProviderConfig,
 } from '../../brain/adapters/ClientByokAdapter';
-import { NormalizedBrainError } from '../../brain/errors';
 import { AdapterRegistry } from '../../brain/adapters/ProviderAdapter';
 import { MockDemoAdapter } from '../../brain/adapters/MockDemoAdapter';
 import { EferBrain } from '../../brain/eferBrain';
