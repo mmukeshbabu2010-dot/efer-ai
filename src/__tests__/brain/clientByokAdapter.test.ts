@@ -249,19 +249,22 @@ describe('ClientByokAdapter', () => {
       enabled: true,
     }]);
     localStorage.setItem(BYOK_STORAGE_KEY, legacy);
-    const setItem = vi.spyOn(sessionStorage, 'setItem').mockImplementation(() => {
-      throw new DOMException('Quota exceeded', 'QuotaExceededError');
-    });
+    const failingSessionStorage: Storage = {
+      get length() { return 0; },
+      clear: () => undefined,
+      getItem: () => null,
+      key: () => null,
+      removeItem: () => undefined,
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      },
+    };
 
-    try {
-      const loaded = loadByokProvidersFromStorage(localStorage, sessionStorage, localStorage);
+    const loaded = loadByokProvidersFromStorage(localStorage, failingSessionStorage, localStorage);
 
-      expect(loaded[0]?.apiKey).toBe('gsk_recoverable_1234');
-      expect(localStorage.getItem(BYOK_STORAGE_KEY)).toBe(legacy);
-      expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
-    } finally {
-      setItem.mockRestore();
-    }
+    expect(loaded[0]?.apiKey).toBe('gsk_recoverable_1234');
+    expect(localStorage.getItem(BYOK_STORAGE_KEY)).toBe(legacy);
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
   });
 
   it('blocks the incompatible Anthropic preset in draft validation, testConnection, and registry sync', async () => {
