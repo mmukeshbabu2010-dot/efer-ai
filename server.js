@@ -15,7 +15,6 @@ const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const UPSTREAM_TIMEOUT_MS = 45_000;
 
 const ALLOWED_PROXY_MODELS = new Set([
-  'proxy:gemini-flash',
   'proxy:groq-llama',
   'proxy:openrouter',
 ]);
@@ -389,93 +388,6 @@ async function forwardOpenAiCompatibleStream(upstreamRes, req, res, signal) {
   }
 }
 
-async function forwardGeminiStream(upstreamRes, req, res, signal) {
-  const contentType = upstreamRes.headers.get('content-type') ?? '';
-  if (!upstreamRes.body || contentType.includes('application/json')) {
-    const data = await upstreamRes.json();
-    const parts = data?.candidates?.[0]?.content?.parts ?? [];
-    const text = parts.map((p) => p?.text ?? '').join('');
-    res.writeHead(
-      200,
-      withSecurityHeaders(req, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store, private',
-      }),
-    );
-    res.end(JSON.stringify({ text }));
-    return;
-  }
-
-  res.writeHead(
-    200,
-    withSecurityHeaders(req, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-store, private',
-      Connection: 'keep-alive',
-    }),
-  );
-
-  const reader = upstreamRes.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let bufferOverflow = false;
-
-  const processLine = (rawLine) => {
-    const line = rawLine.trim();
-    if (!line || line.startsWith(':') || !line.startsWith('data:')) return;
-    const payload = line.slice(5).trim();
-    if (!payload || payload === '[DONE]') return;
-    try {
-      const parsed = JSON.parse(payload);
-      const parts = parsed?.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        if (typeof part?.text === 'string' && part.text.length > 0) {
-          writeSseText(res, part.text);
-        }
-      }
-    } catch {
-      // Ignore malformed SSE comment
-    }
-  };
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        buffer += decoder.decode();
-        break;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      if (buffer.length > MAX_SSE_BUFFER_BYTES) {
-        bufferOverflow = true;
-        await reader.cancel();
-        break;
-      }
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-
-      for (const rawLine of lines) {
-        processLine(rawLine);
-      }
-    }
-
-    if (!bufferOverflow && buffer.trim().length > 0) {
-      for (const rawLine of buffer.split('\n')) {
-        processLine(rawLine);
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  if (!bufferOverflow && !signal?.aborted && !res.destroyed && !res.writableEnded) {
-    res.write('data: [DONE]\n\n');
-  }
-  if (!res.writableEnded) {
-    res.end();
-  }
-}
-
 async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
   if (!isAllowedSameOrigin(req)) {
     sendJsonError(req, res, 403, 'Cross-origin API requests are not permitted.');
@@ -535,50 +447,6 @@ async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
   });
 
   try {
-    if (modelId === 'proxy:gemini-flash') {
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) {
-        sendJsonError(req, res, 503, 'GEMINI_API_KEY is not configured on the server.');
-        return;
-      }
-
-      const systemParts = messages
-        .filter((m) => m.role === 'system')
-        .map((m) => ({ text: m.content }));
-      const contents = messages
-        .filter((m) => m.role !== 'system')
-        .map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }],
-        }));
-
-      const upstreamRes = await fetchImpl(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify({
-            ...(systemParts.length > 0
-              ? { systemInstruction: { parts: systemParts } }
-              : {}),
-            contents,
-          }),
-          signal: controller.signal,
-        },
-      );
-
-      if (!upstreamRes.ok) {
-        sendJsonError(req, res, upstreamRes.status, `Upstream provider HTTP ${upstreamRes.status}.`);
-        return;
-      }
-
-      await forwardGeminiStream(upstreamRes, req, res, controller.signal);
-      return;
-    }
-
     if (modelId === 'proxy:groq-llama' || modelId === 'proxy:openrouter') {
       const isGroq = modelId === 'proxy:groq-llama';
       const apiKey = isGroq ? process.env.GROQ_API_KEY : process.env.OPENROUTER_API_KEY;
@@ -701,7 +569,6 @@ export function createProductionServer(
     if (pathname === '/api/providers' && (method === 'GET' || method === 'HEAD')) {
       const body = JSON.stringify({
         configured: {
-          gemini: Boolean(process.env.GEMINI_API_KEY),
           groq: Boolean(process.env.GROQ_API_KEY),
           openrouter: Boolean(process.env.OPENROUTER_API_KEY),
         },

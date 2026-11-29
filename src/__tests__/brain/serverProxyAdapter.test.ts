@@ -3,11 +3,19 @@ import { ServerProxyAdapter } from '../../brain/adapters/ServerProxyAdapter';
 import { normalizeProviderError } from '../../brain/errors';
 
 describe('ServerProxyAdapter', () => {
+  it('only supports explicitly allowlisted server proxy models', () => {
+    const adapter = new ServerProxyAdapter({ fetchImpl: vi.fn() as unknown as typeof fetch });
+    expect(adapter.supportsModel('proxy:groq-llama')).toBe(true);
+    expect(adapter.supportsModel('proxy:openrouter')).toBe(true);
+    expect(adapter.supportsModel('proxy:gemini-flash')).toBe(false);
+    expect(adapter.supportsModel('proxy:unknown')).toBe(false);
+  });
+
   it('inspects /api/providers JSON flags and falls back cleanly on static HTML hosts', async () => {
     const configuredFetch = vi.fn(async () =>
       new Response(
         JSON.stringify({
-          configured: { gemini: true, groq: false, openrouter: true },
+          configured: { groq: true, openrouter: true },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
@@ -17,11 +25,10 @@ describe('ServerProxyAdapter', () => {
     const status = await adapter.inspectProxyProviders();
     expect(status.reachable).toBe(true);
     expect(status.configured).toEqual({
-      gemini: true,
-      groq: false,
+      groq: true,
       openrouter: true,
     });
-    expect(status.detail).toContain('gemini, openrouter');
+    expect(status.detail).toContain('groq, openrouter');
 
     const health = await adapter.checkHealth();
     expect(health.healthy).toBe(true);
@@ -66,7 +73,7 @@ describe('ServerProxyAdapter', () => {
     const chunks = [];
     for await (const chunk of sseAdapter.streamChat({
       requestId: 'req-proxy-1',
-      modelId: 'proxy:gemini-flash',
+      modelId: 'proxy:groq-llama',
       messages: [{ role: 'user', content: 'Hello proxy' }],
       isIncognito: false,
     })) {
@@ -88,7 +95,7 @@ describe('ServerProxyAdapter', () => {
     try {
       for await (const _chunk of limitedAdapter.streamChat({
         requestId: 'req-proxy-429',
-        modelId: 'proxy:gemini-flash',
+        modelId: 'proxy:groq-llama',
         messages: [{ role: 'user', content: 'Hello proxy' }],
         isIncognito: false,
       })) {
@@ -100,7 +107,7 @@ describe('ServerProxyAdapter', () => {
 
     const normalized = normalizeProviderError(capturedError, {
       providerId: 'server-proxy',
-      modelId: 'proxy:gemini-flash',
+      modelId: 'proxy:groq-llama',
     });
     expect(normalized.code).toBe('RATE_LIMITED');
     expect(normalized.fallbackEligible).toBe(true);
@@ -128,7 +135,7 @@ describe('ServerProxyAdapter', () => {
     await expect(async () => {
       for await (const _chunk of adapter.streamChat({
         requestId: 'req-proxy-trunc',
-        modelId: 'proxy:gemini-flash',
+        modelId: 'proxy:groq-llama',
         messages: [{ role: 'user', content: 'Hello' }],
         isIncognito: false,
       })) {
@@ -159,7 +166,7 @@ describe('ServerProxyAdapter', () => {
     const chunks = [];
     for await (const chunk of trailingAdapter.streamChat({
       requestId: 'req-proxy-trailing',
-      modelId: 'proxy:gemini-flash',
+      modelId: 'proxy:groq-llama',
       messages: [{ role: 'user', content: 'Hello' }],
       isIncognito: false,
     })) {

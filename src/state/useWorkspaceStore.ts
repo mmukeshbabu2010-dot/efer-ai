@@ -412,7 +412,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       if (!(adapter instanceof ServerProxyAdapter)) {
         const status: ServerProxyStatus = {
           reachable: false,
-          configured: { gemini: false, groq: false, openrouter: false },
+          configured: { groq: false, openrouter: false },
           detail: 'Server Proxy adapter is not registered.',
         };
         if (isMountedRef.current) setServerProxyStatus(status);

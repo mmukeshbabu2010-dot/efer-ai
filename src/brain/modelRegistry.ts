@@ -58,23 +58,6 @@ export const INITIAL_MODEL_CATALOG: ModelDescriptor[] = [
     availability: 'disabled',
   },
   {
-    id: 'proxy:gemini-flash',
-    providerId: 'server-proxy',
-    displayName: 'Gemini 2.5 Flash (Server Proxy)',
-    shortDescription: 'Server-side /api/* proxy slot (requires GEMINI_API_KEY env var on server).',
-    capabilities: {
-      chat: true,
-      streaming: true,
-      code: true,
-      reasoning: true,
-      vision: false,
-      localExecution: false,
-    },
-    contextWindowTokens: 32768,
-    privacyTier: 'server-proxy',
-    availability: 'disabled',
-  },
-  {
     id: 'proxy:groq-llama',
     providerId: 'server-proxy',
     displayName: 'Groq · Llama 3.3 (Server Proxy)',

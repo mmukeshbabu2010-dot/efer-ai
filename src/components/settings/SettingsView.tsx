@@ -977,7 +977,7 @@ export function SettingsView({
                 )}
               </div>
               <p className="text-xs text-text-secondary">
-                Connect OpenAI-compatible endpoints or Google Gemini REST directly from your browser
+                Connect OpenAI-compatible endpoints directly from your browser
                 when supported by the provider&apos;s CORS policy.
               </p>
             </div>
@@ -1280,7 +1280,7 @@ export function SettingsView({
             <div className="p-4 rounded-card bg-card border border-border text-xs text-text-secondary leading-relaxed">
               No custom APIs saved yet. Click{' '}
               <span className="font-medium text-text-primary">+ Add Custom API</span> to connect
-              OpenAI, Google Gemini, Groq, OpenRouter, DeepSeek, Together AI, Fal.ai, or any
+              OpenAI, Groq, OpenRouter, DeepSeek, Together AI, Fal.ai, or any
               custom OpenAI-compatible endpoint.
             </div>
           ) : filteredByokProviders.length === 0 ? (
@@ -1829,9 +1829,6 @@ export function SettingsView({
                   <span>{serverProxyStatus.detail}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-6 text-text-secondary font-mono">
-                  <span>
-                    Gemini: {serverProxyStatus.configured.gemini ? 'Configured' : 'Not set'}
-                  </span>
                   <span>
                     Groq: {serverProxyStatus.configured.groq ? 'Configured' : 'Not set'}
                   </span>

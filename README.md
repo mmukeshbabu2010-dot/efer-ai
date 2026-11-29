@@ -8,7 +8,7 @@ A privacy-first, local-first AI workspace built with React, TypeScript, Tailwind
 - **Provider Adapters**:
   - **EFER Demo** (`mock-demo`): Built-in deterministic streaming simulator for offline testing and flow verification.
   - **Local Ollama** (`local-ollama`): Connects directly to your local Ollama HTTP runtime (default `http://localhost:11434`, requires Ollama CORS access when running in a browser).
-  - **Server Proxy** (`/api/chat`, `server-proxy`): Routes requests through the Node production server (`server.js`) using server-side environment variables (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`) without ever storing secrets in the browser.
+  - **Server Proxy** (`/api/chat`, `server-proxy`): Routes requests through the Node production server (`server.js`) using server-side environment variables (`GROQ_API_KEY`, `OPENROUTER_API_KEY`) without ever storing secrets in the browser.
 - **EFER Memory & Privacy Controls**:
   - Add, search, edit, categorize, and delete long-term notes stored in browser `localStorage` (`efer-memory-v1`).
   - Save non-Incognito conversation messages to Memory and pause/resume memory injection per thread (`Remember this chat`).
@@ -24,7 +24,7 @@ A privacy-first, local-first AI workspace built with React, TypeScript, Tailwind
 To enable live external providers behind `server.js` (`/api/chat` and `/api/health`):
 
 ```bash
-GEMINI_API_KEY=...
+=...
 GROQ_API_KEY=...
 OPENROUTER_API_KEY=...
 ```
@@ -97,3 +97,11 @@ When working on EFER AI:
 11. Do not enable a provider until its official terms and age eligibility have been reviewed for the intended users and use case.
 12. Do not merge branches, change unrelated features, or make destructive changes unless the project owner explicitly asks.
 
+
+
+## Deployment boundaries
+
+- The Vercel configuration builds and serves the static Vite frontend from `dist/`. It does **not** deploy `server.js` as a Vercel Function.
+- On Vercel static hosting, `/api/*` is intentionally excluded from the SPA rewrite and will not be backed by the Node API. The app can still use browser-based BYOK providers that support direct browser access.
+- To use the server-side provider proxy, deploy the project as a Node.js service using `npm run build` followed by `npm start`, or provide a same-origin reverse proxy to that Node service. The current browser adapter expects `/api/*` on the same origin.
+- Apply equivalent security headers at any alternate hosting layer. Do not configure provider secrets on a static-only frontend deployment.
