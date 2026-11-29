@@ -54,6 +54,7 @@ export interface ByokPresetDefinition {
   defaultBaseUrl: string;
   defaultModelPlaceholder: string;
   protocol: ByokProtocol;
+  supportedInBrowser: boolean;
 }
 
 export const BYOK_PRESETS: ByokPresetDefinition[] = [
@@ -63,6 +64,7 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultModelPlaceholder: 'gpt-4o-mini',
     protocol: 'openai-compatible',
+    supportedInBrowser: true,
   },
   {
     id: 'gemini',
@@ -70,6 +72,7 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     defaultModelPlaceholder: 'gemini-2.5-flash',
     protocol: 'gemini',
+    supportedInBrowser: true,
   },
   {
     id: 'groq',
@@ -77,6 +80,7 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     defaultBaseUrl: 'https://api.groq.com/openai/v1',
     defaultModelPlaceholder: 'llama-3.3-70b-versatile',
     protocol: 'openai-compatible',
+    supportedInBrowser: true,
   },
   {
     id: 'openrouter',
@@ -84,13 +88,15 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
     defaultModelPlaceholder: 'openai/gpt-4o-mini',
     protocol: 'openai-compatible',
+    supportedInBrowser: true,
   },
   {
     id: 'anthropic',
-    label: 'Anthropic',
+    label: 'Anthropic (Unsupported in browser)',
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     defaultModelPlaceholder: 'claude-3-7-sonnet-latest',
     protocol: 'openai-compatible',
+    supportedInBrowser: false,
   },
   {
     id: 'deepseek',
@@ -98,6 +104,7 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     defaultBaseUrl: 'https://api.deepseek.com/v1',
     defaultModelPlaceholder: 'deepseek-chat',
     protocol: 'openai-compatible',
+    supportedInBrowser: true,
   },
   {
     id: 'together',
@@ -105,6 +112,7 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     defaultBaseUrl: 'https://api.together.xyz/v1',
     defaultModelPlaceholder: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
     protocol: 'openai-compatible',
+    supportedInBrowser: true,
   },
   {
     id: 'fal',
@@ -112,6 +120,7 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     defaultBaseUrl: 'https://api.fal.ai/v1',
     defaultModelPlaceholder: 'fal-ai/any-llm',
     protocol: 'openai-compatible',
+    supportedInBrowser: true,
   },
   {
     id: 'custom',
@@ -119,6 +128,7 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     defaultBaseUrl: '',
     defaultModelPlaceholder: 'custom-model-id',
     protocol: 'openai-compatible',
+    supportedInBrowser: true,
   },
 ];
 
@@ -148,8 +158,10 @@ export interface ByokProviderDraft {
 }
 
 const VALID_PRESETS = new Set<ByokPresetId>(BYOK_PRESETS.map((p) => p.id));
-const VALID_TAGS = new Set<ByokCapabilityTag>(
-  BYOK_CAPABILITY_OPTIONS.map((tag) => tag.id),
+const SUPPORTED_TAGS = new Set<ByokCapabilityTag>(
+  BYOK_CAPABILITY_OPTIONS.filter((tag) => tag.supportedInBrowserAdapter).map(
+    (tag) => tag.id,
+  ),
 );
 const UNSAFE_CREDENTIAL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -240,6 +252,22 @@ export function normalizeByokBaseUrl(rawUrl: string): string {
   return parsed.toString().replace(/\/+$/, '');
 }
 
+export function isAnthropicBrowserUnsupported(
+  presetId: ByokPresetId,
+  baseUrl: string,
+): boolean {
+  if (presetId === 'anthropic') return true;
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.hostname.toLowerCase() === 'api.anthropic.com';
+  } catch {
+    return false;
+  }
+}
+
+export const ANTHROPIC_BROWSER_UNSUPPORTED_ERROR =
+  'Direct Anthropic Messages API is not supported in browser BYOK yet. Use an OpenAI-compatible gateway with "Custom / Other".';
+
 export function detectByokProtocol(
   presetId: ByokPresetId,
   baseUrl: string,
@@ -283,7 +311,7 @@ export function sanitizeCapabilityTags(
   for (const tag of rawTags) {
     if (
       typeof tag === 'string' &&
-      VALID_TAGS.has(tag as ByokCapabilityTag) &&
+      SUPPORTED_TAGS.has(tag as ByokCapabilityTag) &&
       !unique.includes(tag as ByokCapabilityTag)
     ) {
       unique.push(tag as ByokCapabilityTag);
@@ -295,17 +323,17 @@ export function sanitizeCapabilityTags(
 export function mapTagsToModelCapabilities(
   tags: ByokCapabilityTag[],
 ): ModelCapabilities {
-  const set = new Set(tags);
+  const set = new Set(sanitizeCapabilityTags(tags));
   return {
     chat: set.has('chat'),
     streaming: true,
     code: set.has('code'),
     reasoning: set.has('think'),
-    vision: set.has('image'),
+    vision: false,
     localExecution: false,
-    image: set.has('image'),
-    video: set.has('video'),
-    audio: set.has('audio'),
+    image: false,
+    video: false,
+    audio: false,
   };
 }
 
@@ -319,6 +347,7 @@ export function configToModelDescriptor(
   const presetLabel =
     BYOK_PRESETS.find((p) => p.id === config.presetId)?.label ?? 'Custom API';
   const hasKey = config.apiKey.trim().length > 0;
+  const unsupported = isAnthropicBrowserUnsupported(config.presetId, config.baseUrl);
   return {
     id: toByokRegistryModelId(config.id),
     providerId: CLIENT_BYOK_PROVIDER_ID,
@@ -327,13 +356,17 @@ export function configToModelDescriptor(
     capabilities: mapTagsToModelCapabilities(config.capabilities),
     contextWindowTokens: 32768,
     privacyTier: 'byok-browser',
-    availability: config.enabled && hasKey ? 'active' : 'disabled',
+    availability: !unsupported && config.enabled && hasKey ? 'active' : 'disabled',
   };
 }
 
 export function validateByokDraft(
   draft: ByokProviderDraft,
 ): { ok: true; normalizedBaseUrl: string; cleanName: string; cleanModelId: string; cleanApiKey: string; tags: ByokCapabilityTag[] } | { ok: false; error: string } {
+  if (draft.presetId === 'anthropic') {
+    return { ok: false, error: ANTHROPIC_BROWSER_UNSUPPORTED_ERROR };
+  }
+
   const cleanName = stripControlChars(draft.displayName).slice(0, 80);
   if (!cleanName) {
     return { ok: false, error: 'Display name is required (e.g., "My Groq Key").' };
@@ -350,6 +383,10 @@ export function validateByokDraft(
           ? err.message
           : 'Please enter a valid Base URL.',
     };
+  }
+
+  if (isAnthropicBrowserUnsupported(draft.presetId, normalizedBaseUrl)) {
+    return { ok: false, error: ANTHROPIC_BROWSER_UNSUPPORTED_ERROR };
   }
 
   const cleanModelId = stripControlChars(draft.modelId).slice(0, 160);
@@ -423,9 +460,10 @@ function sanitizeStoredConfig(
   raw: unknown,
   sessionCreds: Record<string, string>,
   persistentCreds: Record<string, string>,
-): ByokProviderConfig | null {
+): { config: ByokProviderConfig; hadLegacyKey: boolean } | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const candidate = raw as Record<string, unknown>;
+  const hadLegacyKey = Object.prototype.hasOwnProperty.call(candidate, 'apiKey');
   const id = typeof candidate.id === 'string' ? stripControlChars(candidate.id) : '';
   const presetRaw = typeof candidate.presetId === 'string' ? candidate.presetId : 'custom';
   const presetId: ByokPresetId = VALID_PRESETS.has(presetRaw as ByokPresetId)
@@ -463,26 +501,30 @@ function sanitizeStoredConfig(
     : sessionCreds[id] ?? persistentCreds[id] ?? '';
   const apiKey = separatedKey || legacyKey;
   const hasKey = apiKey.length > 0;
+  const unsupported = isAnthropicBrowserUnsupported(presetId, baseUrl);
 
   return {
-    id,
-    presetId,
-    displayName,
-    baseUrl,
-    modelId,
-    apiKey,
-    capabilities: sanitizeCapabilityTags(candidate.capabilities),
-    enabled: hasKey && candidate.enabled !== false,
-    rememberKeyOnDevice:
-      rememberKeyOnDevice || Boolean(persistentCreds[id] && !sessionCreds[id]),
-    createdAt:
-      typeof candidate.createdAt === 'string'
-        ? candidate.createdAt
-        : new Date().toISOString(),
-    updatedAt:
-      typeof candidate.updatedAt === 'string'
-        ? candidate.updatedAt
-        : new Date().toISOString(),
+    hadLegacyKey,
+    config: {
+      id,
+      presetId,
+      displayName,
+      baseUrl,
+      modelId,
+      apiKey,
+      capabilities: sanitizeCapabilityTags(candidate.capabilities),
+      enabled: !unsupported && hasKey && candidate.enabled !== false,
+      rememberKeyOnDevice:
+        rememberKeyOnDevice || Boolean(persistentCreds[id] && !sessionCreds[id]),
+      createdAt:
+        typeof candidate.createdAt === 'string'
+          ? candidate.createdAt
+          : new Date().toISOString(),
+      updatedAt:
+        typeof candidate.updatedAt === 'string'
+          ? candidate.updatedAt
+          : new Date().toISOString(),
+    },
   };
 }
 
@@ -500,9 +542,30 @@ export function loadByokProvidersFromStorage(
     const sessionCreds = readCredentialMap(sessionCredentialStorage);
     const persistentCreds = readCredentialMap(persistentCredentialStorage);
     const items: ByokProviderConfig[] = [];
+    let needsMigration = false;
     for (const entry of parsed.slice(0, 50)) {
-      const sanitized = sanitizeStoredConfig(entry, sessionCreds, persistentCreds);
-      if (sanitized) items.push(sanitized);
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        Object.prototype.hasOwnProperty.call(entry, 'apiKey')
+      ) {
+        needsMigration = true;
+      }
+      const result = sanitizeStoredConfig(entry, sessionCreds, persistentCreds);
+      if (result) {
+        if (result.hadLegacyKey) {
+          needsMigration = true;
+        }
+        items.push(result.config);
+      }
+    }
+    if (needsMigration) {
+      saveByokProvidersToStorage(
+        items,
+        configStorage,
+        sessionCredentialStorage,
+        persistentCredentialStorage,
+      );
     }
     return items;
   } catch {
@@ -584,9 +647,10 @@ export interface ByokConnectionTestInput {
 function extractGeminiTextFromPayload(payload: unknown): {
   text: string;
   finishReason: 'stop' | 'length';
+  hasFinishReason: boolean;
 } {
   if (typeof payload !== 'object' || payload === null) {
-    return { text: '', finishReason: 'stop' };
+    return { text: '', finishReason: 'stop', hasFinishReason: false };
   }
   const obj = payload as {
     candidates?: Array<{
@@ -601,9 +665,12 @@ function extractGeminiTextFromPayload(payload: unknown): {
   const text = parts
     .map((part) => (typeof part.text === 'string' ? part.text : ''))
     .join('');
+  const hasFinishReason =
+    typeof firstCandidate?.finishReason === 'string' &&
+    firstCandidate.finishReason.length > 0;
   const finishReason =
     firstCandidate?.finishReason === 'MAX_TOKENS' ? 'length' : 'stop';
-  return { text, finishReason };
+  return { text, finishReason, hasFinishReason };
 }
 
 function extractOpenAiDeltaText(payload: unknown): {
@@ -728,7 +795,12 @@ export class ClientByokAdapter implements ProviderAdapter {
   supportsModel(modelId: string): boolean {
     if (!modelId.startsWith(CLIENT_BYOK_MODEL_PREFIX)) return false;
     const provider = this.findProviderForModel(modelId);
-    return Boolean(provider && provider.enabled && provider.apiKey.trim().length > 0);
+    return Boolean(
+      provider &&
+        provider.enabled &&
+        provider.apiKey.trim().length > 0 &&
+        !isAnthropicBrowserUnsupported(provider.presetId, provider.baseUrl),
+    );
   }
 
   syncModelsToRegistry(registry: ModelRegistry): void {
@@ -738,14 +810,23 @@ export class ClientByokAdapter implements ProviderAdapter {
       }
     }
     for (const provider of this.getProviders()) {
-      if (provider.enabled && provider.apiKey.trim().length > 0) {
+      if (
+        provider.enabled &&
+        provider.apiKey.trim().length > 0 &&
+        !isAnthropicBrowserUnsupported(provider.presetId, provider.baseUrl)
+      ) {
         registry.upsertModel(configToModelDescriptor(provider));
       }
     }
   }
 
   async checkHealth(): Promise<ProviderHealthStatus> {
-    const enabledCount = this.getProviders().filter((p) => p.enabled).length;
+    const enabledCount = this.getProviders().filter(
+      (p) =>
+        p.enabled &&
+        p.apiKey.trim().length > 0 &&
+        !isAnthropicBrowserUnsupported(p.presetId, p.baseUrl),
+    ).length;
     return {
       providerId: this.id,
       healthy: enabledCount > 0,
@@ -760,6 +841,14 @@ export class ClientByokAdapter implements ProviderAdapter {
     input: ByokConnectionTestInput,
     callerSignal?: AbortSignal,
   ): Promise<ProviderHealthStatus> {
+    if (input.presetId === 'anthropic') {
+      return {
+        providerId: this.id,
+        healthy: false,
+        detail: ANTHROPIC_BROWSER_UNSUPPORTED_ERROR,
+      };
+    }
+
     let normalizedUrl: string;
     try {
       normalizedUrl = normalizeByokBaseUrl(input.baseUrl);
@@ -769,6 +858,14 @@ export class ClientByokAdapter implements ProviderAdapter {
         healthy: false,
         detail:
           err instanceof Error ? err.message : 'Invalid Base URL.',
+      };
+    }
+
+    if (isAnthropicBrowserUnsupported(input.presetId, normalizedUrl)) {
+      return {
+        providerId: this.id,
+        healthy: false,
+        detail: ANTHROPIC_BROWSER_UNSUPPORTED_ERROR,
       };
     }
 
@@ -876,10 +973,18 @@ export class ClientByokAdapter implements ProviderAdapter {
 
   async *streamChat(request: BrainRequest): AsyncIterable<ProviderRawChunk> {
     const config = this.findProviderForModel(request.modelId);
-    if (!config || !config.enabled || !config.apiKey.trim()) {
+    if (
+      !config ||
+      !config.enabled ||
+      !config.apiKey.trim() ||
+      isAnthropicBrowserUnsupported(config.presetId, config.baseUrl)
+    ) {
       throw new NormalizedBrainError({
         code: 'MODEL_UNSUPPORTED',
-        message: 'Custom BYOK provider is missing an API key or is disabled.',
+        message:
+          config && isAnthropicBrowserUnsupported(config.presetId, config.baseUrl)
+            ? ANTHROPIC_BROWSER_UNSUPPORTED_ERROR
+            : 'Custom BYOK provider is missing an API key or is disabled.',
         providerId: this.id,
         modelId: request.modelId,
         retryable: false,
@@ -962,59 +1067,139 @@ export class ClientByokAdapter implements ProviderAdapter {
     const decoder = new TextDecoder();
     let buffer = '';
     let finishReason: 'stop' | 'length' = 'stop';
+    let sawDone = false;
+    let sawFinishReason = false;
+
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+    };
+    request.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const parseOpenAiLine = (
+      rawLine: string,
+    ): { isDone?: boolean; text?: string; finishReason?: 'stop' | 'length' } | null => {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(':') || !line.startsWith('data:')) {
+        return null;
+      }
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') {
+        return { isDone: true };
+      }
+      try {
+        const parsed = JSON.parse(data) as { error?: { message?: string } };
+        if (parsed.error) {
+          throw new NormalizedBrainError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: `${config.displayName} returned a streaming error.`,
+            providerId: this.id,
+            modelId: request.modelId,
+            retryable: true,
+            fallbackEligible: true,
+          });
+        }
+        const extracted = extractOpenAiDeltaText(parsed);
+        return {
+          text: extracted.text || undefined,
+          finishReason: extracted.finishReason,
+        };
+      } catch (parseErr) {
+        if (parseErr instanceof NormalizedBrainError) {
+          throw parseErr;
+        }
+        return null;
+      }
+    };
 
     try {
       while (true) {
         if (request.signal?.aborted) {
           throw new DOMException('The operation was aborted.', 'AbortError');
         }
-        const { done, value } = await reader.read();
-        if (done) break;
+        let readResult: ReadableStreamReadResult<Uint8Array>;
+        try {
+          readResult = await reader.read();
+        } catch (readErr) {
+          if (
+            request.signal?.aborted ||
+            (readErr instanceof DOMException && readErr.name === 'AbortError')
+          ) {
+            throw new DOMException('The operation was aborted.', 'AbortError');
+          }
+          throw new NormalizedBrainError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: `${config.displayName} stream was interrupted before completing.`,
+            providerId: this.id,
+            modelId: request.modelId,
+            retryable: true,
+            fallbackEligible: true,
+          });
+        }
+
+        const { done, value } = readResult;
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
 
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
 
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line || line.startsWith(':')) continue;
-          if (!line.startsWith('data:')) continue;
-
-          const data = line.slice(5).trim();
-          if (data === '[DONE]') {
+          const item = parseOpenAiLine(rawLine);
+          if (!item) continue;
+          if (item.isDone) {
+            sawDone = true;
             yield { type: 'done', finishReason };
             return;
           }
+          if (item.finishReason) {
+            finishReason = item.finishReason;
+            sawFinishReason = true;
+          }
+          if (item.text) {
+            yield { type: 'delta', text: item.text };
+          }
+        }
+      }
 
-          try {
-            const parsed = JSON.parse(data) as { error?: { message?: string } };
-            if (parsed.error) {
-              throw new NormalizedBrainError({
-                code: 'PROVIDER_UNAVAILABLE',
-                message: `${config.displayName} returned a streaming error.`,
-                providerId: this.id,
-                modelId: request.modelId,
-                retryable: true,
-                fallbackEligible: true,
-              });
-            }
-            const extracted = extractOpenAiDeltaText(parsed);
-            if (extracted.finishReason) {
-              finishReason = extracted.finishReason;
-            }
-            if (extracted.text) {
-              yield { type: 'delta', text: extracted.text };
-            }
-          } catch (parseErr) {
-            if (parseErr instanceof NormalizedBrainError) {
-              throw parseErr;
-            }
-            // Ignore partial or keepalive SSE frames
+      if (buffer.trim().length > 0) {
+        for (const rawLine of buffer.split('\n')) {
+          const item = parseOpenAiLine(rawLine);
+          if (!item) continue;
+          if (item.isDone) {
+            sawDone = true;
+            yield { type: 'done', finishReason };
+            return;
+          }
+          if (item.finishReason) {
+            finishReason = item.finishReason;
+            sawFinishReason = true;
+          }
+          if (item.text) {
+            yield { type: 'delta', text: item.text };
           }
         }
       }
     } finally {
+      request.signal?.removeEventListener('abort', onAbort);
       reader.releaseLock();
+    }
+
+    if (request.signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+
+    if (!sawDone && !sawFinishReason) {
+      throw new NormalizedBrainError({
+        code: 'PROVIDER_UNAVAILABLE',
+        message: `${config.displayName} stream ended unexpectedly before completion.`,
+        providerId: this.id,
+        modelId: request.modelId,
+        retryable: true,
+        fallbackEligible: true,
+      });
     }
 
     yield { type: 'done', finishReason };
@@ -1070,7 +1255,9 @@ export class ClientByokAdapter implements ProviderAdapter {
       let finishReason: 'stop' | 'length' = 'stop';
       for (const item of items) {
         const extracted = extractGeminiTextFromPayload(item);
-        finishReason = extracted.finishReason;
+        if (extracted.hasFinishReason) {
+          finishReason = extracted.finishReason;
+        }
         if (extracted.text) {
           yield { type: 'delta', text: extracted.text };
         }
@@ -1083,60 +1270,149 @@ export class ClientByokAdapter implements ProviderAdapter {
     const decoder = new TextDecoder();
     let buffer = '';
     let finishReason: 'stop' | 'length' = 'stop';
+    let sawDone = false;
+    let sawFinishReason = false;
+
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+    };
+    request.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const parseGeminiLine = (
+      rawLine: string,
+    ): {
+      isDone?: boolean;
+      text?: string;
+      finishReason?: 'stop' | 'length';
+      hasFinishReason?: boolean;
+    } | null => {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(':') || !line.startsWith('data:')) {
+        return null;
+      }
+      const data = line.slice(5).trim();
+      if (!data) return null;
+      if (data === '[DONE]') {
+        return { isDone: true };
+      }
+      try {
+        const parsed = JSON.parse(data) as { error?: { status?: string; code?: number } };
+        if (parsed.error) {
+          throw Object.assign(
+            new Error('Gemini streaming error'),
+            { status: typeof parsed.error.code === 'number' ? parsed.error.code : 500 },
+          );
+        }
+        const extracted = extractGeminiTextFromPayload(parsed);
+        return {
+          text: extracted.text || undefined,
+          finishReason: extracted.finishReason,
+          hasFinishReason: extracted.hasFinishReason,
+        };
+      } catch (parseErr) {
+        if (parseErr instanceof NormalizedBrainError) {
+          throw parseErr;
+        }
+        if (
+          typeof parseErr === 'object' &&
+          parseErr !== null &&
+          'status' in parseErr
+        ) {
+          throw parseErr;
+        }
+        return null;
+      }
+    };
 
     try {
       while (true) {
         if (request.signal?.aborted) {
           throw new DOMException('The operation was aborted.', 'AbortError');
         }
-        const { done, value } = await reader.read();
-        if (done) break;
+        let readResult: ReadableStreamReadResult<Uint8Array>;
+        try {
+          readResult = await reader.read();
+        } catch (readErr) {
+          if (
+            request.signal?.aborted ||
+            (readErr instanceof DOMException && readErr.name === 'AbortError')
+          ) {
+            throw new DOMException('The operation was aborted.', 'AbortError');
+          }
+          throw new NormalizedBrainError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: `${config.displayName} Gemini stream was interrupted before completing.`,
+            providerId: this.id,
+            modelId: request.modelId,
+            retryable: true,
+            fallbackEligible: true,
+          });
+        }
+
+        const { done, value } = readResult;
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
 
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
 
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line || line.startsWith(':')) continue;
-          if (!line.startsWith('data:')) continue;
-
-          const data = line.slice(5).trim();
-          if (!data || data === '[DONE]') {
+          const item = parseGeminiLine(rawLine);
+          if (!item) continue;
+          if (item.isDone) {
+            sawDone = true;
             yield { type: 'done', finishReason };
             return;
           }
+          if (item.hasFinishReason && item.finishReason) {
+            finishReason = item.finishReason;
+            sawFinishReason = true;
+          }
+          if (item.text) {
+            yield { type: 'delta', text: item.text };
+          }
+        }
+      }
 
-          try {
-            const parsed = JSON.parse(data) as { error?: { status?: string; code?: number } };
-            if (parsed.error) {
-              throw Object.assign(
-                new Error('Gemini streaming error'),
-                { status: typeof parsed.error.code === 'number' ? parsed.error.code : 500 },
-              );
-            }
-            const extracted = extractGeminiTextFromPayload(parsed);
-            finishReason = extracted.finishReason;
-            if (extracted.text) {
-              yield { type: 'delta', text: extracted.text };
-            }
-          } catch (parseErr) {
-            if (parseErr instanceof NormalizedBrainError) {
-              throw parseErr;
-            }
-            if (
-              typeof parseErr === 'object' &&
-              parseErr !== null &&
-              'status' in parseErr
-            ) {
-              throw parseErr;
-            }
-            // Ignore malformed SSE keepalive frame
+      if (buffer.trim().length > 0) {
+        for (const rawLine of buffer.split('\n')) {
+          const item = parseGeminiLine(rawLine);
+          if (!item) continue;
+          if (item.isDone) {
+            sawDone = true;
+            yield { type: 'done', finishReason };
+            return;
+          }
+          if (item.hasFinishReason && item.finishReason) {
+            finishReason = item.finishReason;
+            sawFinishReason = true;
+          }
+          if (item.text) {
+            yield { type: 'delta', text: item.text };
           }
         }
       }
     } finally {
+      request.signal?.removeEventListener('abort', onAbort);
       reader.releaseLock();
+    }
+
+    if (request.signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+
+    if (!sawDone && !sawFinishReason) {
+      throw new NormalizedBrainError({
+        code: 'PROVIDER_UNAVAILABLE',
+        message: `${config.displayName} Gemini stream ended unexpectedly before completion.`,
+        providerId: this.id,
+        modelId: request.modelId,
+        retryable: true,
+        fallbackEligible: true,
+      });
     }
 
     yield { type: 'done', finishReason };

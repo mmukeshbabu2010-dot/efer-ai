@@ -9,8 +9,10 @@ import {
   normalizeByokBaseUrl,
   saveByokProvidersToStorage,
   toByokRegistryModelId,
+  validateByokDraft,
   type ByokProviderConfig,
 } from '../../brain/adapters/ClientByokAdapter';
+import { NormalizedBrainError } from '../../brain/errors';
 import { AdapterRegistry } from '../../brain/adapters/ProviderAdapter';
 import { MockDemoAdapter } from '../../brain/adapters/MockDemoAdapter';
 import { EferBrain } from '../../brain/eferBrain';
@@ -128,11 +130,11 @@ describe('ClientByokAdapter', () => {
     expect(registry.getModel(toByokRegistryModelId('device-1'))).toBeUndefined();
   });
 
-  it('dynamically registers enabled BYOK providers into ModelRegistry with selected capability tags', () => {
+  it('dynamically registers enabled BYOK providers and strips unsupported media capabilities', () => {
     const enabledConfig = makeSampleConfig({
       id: 'fal-1',
       presetId: 'fal',
-      displayName: 'Fal Multimodal',
+      displayName: 'Fal Text',
       baseUrl: 'https://api.fal.ai/v1',
       modelId: 'fal-ai/any-llm',
       capabilities: ['chat', 'image', 'video', 'audio'],
@@ -149,6 +151,8 @@ describe('ClientByokAdapter', () => {
     const registry = new ModelRegistry();
     adapter.syncModelsToRegistry(registry);
 
+    expect(registry.getModel('proxy:gemini-flash')?.capabilities.vision).toBe(false);
+
     const registeredId = toByokRegistryModelId('fal-1');
     const descriptor = registry.getModel(registeredId);
     expect(descriptor).toBeDefined();
@@ -159,16 +163,131 @@ describe('ClientByokAdapter', () => {
       chat: true,
       code: false,
       reasoning: false,
-      vision: true,
-      image: true,
-      video: true,
-      audio: true,
+      vision: false,
+      image: false,
+      video: false,
+      audio: false,
       localExecution: false,
     });
+
+    const loaded = loadByokProvidersFromStorage();
+    expect(loaded.find((item) => item.id === 'fal-1')?.capabilities).toEqual(['chat']);
 
     expect(registry.getModel(toByokRegistryModelId('off-1'))).toBeUndefined();
     expect(adapter.supportsModel(registeredId)).toBe(true);
     expect(adapter.supportsModel(toByokRegistryModelId('off-1'))).toBe(false);
+  });
+
+  it('safely migrates legacy inline apiKey entries out of localStorage and scrubs config storage', () => {
+    localStorage.setItem(
+      BYOK_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'legacy-session',
+          presetId: 'groq',
+          displayName: 'Legacy Session Key',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          modelId: 'llama-3.3-70b-versatile',
+          apiKey: 'gsk_legacy_session_1234',
+          capabilities: ['chat', 'code'],
+          enabled: true,
+        },
+        {
+          id: 'legacy-remembered',
+          presetId: 'openai',
+          displayName: 'Legacy Remembered Key',
+          baseUrl: 'https://api.openai.com/v1',
+          modelId: 'gpt-4o-mini',
+          apiKey: 'sk-legacy-device-5678',
+          rememberKeyOnDevice: true,
+          capabilities: ['chat'],
+          enabled: true,
+        },
+      ]),
+    );
+
+    const migrated = loadByokProvidersFromStorage();
+    expect(migrated).toHaveLength(2);
+    expect(migrated[0].apiKey).toBe('gsk_legacy_session_1234');
+    expect(migrated[1].apiKey).toBe('sk-legacy-device-5678');
+
+    const scrubbedConfigRaw = localStorage.getItem(BYOK_STORAGE_KEY) ?? '';
+    expect(scrubbedConfigRaw).not.toContain('apiKey');
+    expect(scrubbedConfigRaw).not.toContain('gsk_legacy_session_1234');
+    expect(scrubbedConfigRaw).not.toContain('sk-legacy-device-5678');
+
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain(
+      'gsk_legacy_session_1234',
+    );
+    expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).not.toContain(
+      'sk-legacy-device-5678',
+    );
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain(
+      'sk-legacy-device-5678',
+    );
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).not.toContain(
+      'gsk_legacy_session_1234',
+    );
+  });
+
+  it('blocks the incompatible Anthropic preset in draft validation, testConnection, and registry sync', async () => {
+    const presetCheck = validateByokDraft({
+      presetId: 'anthropic',
+      displayName: 'My Claude',
+      baseUrl: 'https://api.anthropic.com/v1',
+      modelId: 'claude-3-7-sonnet-latest',
+      apiKey: 'sk-ant-1234',
+      capabilities: ['chat'],
+    });
+    expect(presetCheck.ok).toBe(false);
+    if (!presetCheck.ok) {
+      expect(presetCheck.error).toMatch(/Anthropic/i);
+    }
+
+    const customAnthropicHostCheck = validateByokDraft({
+      presetId: 'custom',
+      displayName: 'Custom Anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      modelId: 'claude-3-7-sonnet-latest',
+      apiKey: 'sk-ant-1234',
+      capabilities: ['chat'],
+    });
+    expect(customAnthropicHostCheck.ok).toBe(false);
+
+    const mockFetch = vi.fn<typeof fetch>();
+    const adapter = new ClientByokAdapter({ fetchImpl: mockFetch });
+    const testResult = await adapter.testConnection({
+      presetId: 'anthropic',
+      baseUrl: 'https://api.anthropic.com/v1',
+      modelId: 'claude-3-7-sonnet-latest',
+      apiKey: 'sk-ant-1234',
+    });
+    expect(testResult.healthy).toBe(false);
+    expect(testResult.detail).toMatch(/Anthropic/i);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    localStorage.setItem(
+      BYOK_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'legacy-anthropic',
+          presetId: 'anthropic',
+          displayName: 'Legacy Claude',
+          baseUrl: 'https://api.anthropic.com/v1',
+          modelId: 'claude-3-7-sonnet-latest',
+          apiKey: 'sk-ant-legacy',
+          capabilities: ['chat'],
+          enabled: true,
+        },
+      ]),
+    );
+    const registry = new ModelRegistry();
+    const loadedAdapter = new ClientByokAdapter();
+    loadedAdapter.syncModelsToRegistry(registry);
+    expect(loadedAdapter.supportsModel(toByokRegistryModelId('legacy-anthropic'))).toBe(
+      false,
+    );
+    expect(registry.getModel(toByokRegistryModelId('legacy-anthropic'))).toBeUndefined();
   });
 
   it('streams OpenAI-compatible SSE chunks and sends Bearer auth directly to provider URL', async () => {
@@ -371,5 +490,117 @@ describe('ClientByokAdapter', () => {
     expect(failResult.detail).not.toContain('bad-key');
     expect(mockFetch.mock.calls[0][1]?.redirect).toBe('error');
     expect(mockFetch.mock.calls[1][1]?.redirect).toBe('error');
+  });
+
+  it('rejects truncated OpenAI/Gemini SSE streams and mid-stream read errors instead of emitting stop', async () => {
+    const openAiConfig = makeSampleConfig({ id: 'trunc-openai' });
+    const geminiConfig = makeSampleConfig({
+      id: 'trunc-gemini',
+      presetId: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      modelId: 'gemini-2.5-flash',
+    });
+    saveByokProvidersToStorage([openAiConfig, geminiConfig]);
+
+    const truncatedOpenAiFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        createSseStream([
+          'data: {"choices":[{"delta":{"content":"Partial..."}}]}\n\n',
+        ]),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+    );
+    const openAiAdapter = new ClientByokAdapter({ fetchImpl: truncatedOpenAiFetch });
+
+    await expect(async () => {
+      for await (const _chunk of openAiAdapter.streamChat({
+        requestId: 'req-trunc-oai',
+        modelId: toByokRegistryModelId(openAiConfig.id),
+        isIncognito: false,
+        messages: [{ role: 'user', content: 'Hi' }],
+      })) {
+        // drain
+      }
+    }).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      fallbackEligible: true,
+    });
+
+    const truncatedGeminiFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        createSseStream([
+          'data: {"candidates":[{"content":{"parts":[{"text":"Halfway"}]}}]}\n\n',
+        ]),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+    );
+    const geminiAdapter = new ClientByokAdapter({ fetchImpl: truncatedGeminiFetch });
+
+    await expect(async () => {
+      for await (const _chunk of geminiAdapter.streamChat({
+        requestId: 'req-trunc-gem',
+        modelId: toByokRegistryModelId(geminiConfig.id),
+        isIncognito: false,
+        messages: [{ role: 'user', content: 'Hi' }],
+      })) {
+        // drain
+      }
+    }).rejects.toBeInstanceOf(NormalizedBrainError);
+
+    const readErrorStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            'data: {"choices":[{"delta":{"content":"Chunk 1"}}]}\n\n',
+          ),
+        );
+        controller.error(new TypeError('network error'));
+      },
+    });
+    const readErrFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(readErrorStream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    );
+    const readErrAdapter = new ClientByokAdapter({ fetchImpl: readErrFetch });
+
+    await expect(async () => {
+      for await (const _chunk of readErrAdapter.streamChat({
+        requestId: 'req-read-err',
+        modelId: toByokRegistryModelId(openAiConfig.id),
+        isIncognito: false,
+        messages: [{ role: 'user', content: 'Hi' }],
+      })) {
+        // drain
+      }
+    }).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      fallbackEligible: true,
+    });
+
+    const trailingFrameFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        createSseStream([
+          'data: {"choices":[{"delta":{"content":"Buffered"}}]}\n\n',
+          'data: [DONE]',
+        ]),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+    );
+    const trailingAdapter = new ClientByokAdapter({ fetchImpl: trailingFrameFetch });
+    const chunks = [];
+    for await (const chunk of trailingAdapter.streamChat({
+      requestId: 'req-trailing',
+      modelId: toByokRegistryModelId(openAiConfig.id),
+      isIncognito: false,
+      messages: [{ role: 'user', content: 'Hi' }],
+    })) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual([
+      { type: 'delta', text: 'Buffered' },
+      { type: 'done', finishReason: 'stop' },
+    ]);
   });
 });

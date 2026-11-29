@@ -318,5 +318,55 @@ describe('production static & SPA server', () => {
     expect(unknownApiRes.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
     expect(unknownApiRes.headers.get('content-security-policy')).toContain('https:');
   });
+
+  it('does not emit synthetic [DONE] when upstream OpenAI-compatible SSE stream truncates without completion', async () => {
+    const prevGroq = process.env.GROQ_API_KEY;
+    process.env.GROQ_API_KEY = 'gsk-mock-server-key-not-leaked';
+
+    const truncatedFetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                'data: {"choices":[{"delta":{"content":"Half"}}]}\n\n',
+              ),
+            );
+            controller.close();
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        },
+      );
+
+    const truncServer = createProductionServer(distDir, {
+      fetchImpl: truncatedFetch as typeof fetch,
+    });
+    await new Promise<void>((resolve) => {
+      truncServer.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = truncServer.address() as AddressInfo;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'Hi' }],
+        }),
+      });
+      expect(res.status).toBe(200);
+      const sseText = await res.text();
+      expect(sseText).toContain('"text":"Half"');
+      expect(sseText).not.toContain('data: [DONE]');
+    } finally {
+      await new Promise<void>((resolve) => truncServer.close(() => resolve()));
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+    }
+  });
 });
 

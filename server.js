@@ -291,7 +291,7 @@ function writeSseText(res, text) {
   res.write(`data: ${JSON.stringify({ text })}\n\n`);
 }
 
-async function forwardOpenAiCompatibleStream(upstreamRes, req, res) {
+async function forwardOpenAiCompatibleStream(upstreamRes, req, res, signal) {
   const contentType = upstreamRes.headers.get('content-type') ?? '';
   if (!upstreamRes.body || contentType.includes('application/json')) {
     const data = await upstreamRes.json();
@@ -319,13 +319,44 @@ async function forwardOpenAiCompatibleStream(upstreamRes, req, res) {
   const reader = upstreamRes.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let sawDone = false;
+  let sawFinishReason = false;
+  let bufferOverflow = false;
+
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(':') || !line.startsWith('data:')) return false;
+    const payload = line.slice(5).trim();
+    if (payload === '[DONE]') {
+      sawDone = true;
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return true;
+    }
+    try {
+      const parsed = JSON.parse(payload);
+      const choice = parsed?.choices?.[0];
+      if (choice?.finish_reason) {
+        sawFinishReason = true;
+      }
+      const text = choice?.delta?.content ?? '';
+      writeSseText(res, text);
+    } catch {
+      // Ignore malformed keepalive chunk
+    }
+    return false;
+  };
 
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
       if (buffer.length > MAX_SSE_BUFFER_BYTES) {
+        bufferOverflow = true;
         await reader.cancel();
         break;
       }
@@ -333,20 +364,16 @@ async function forwardOpenAiCompatibleStream(upstreamRes, req, res) {
       buffer = lines.pop() ?? '';
 
       for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (payload === '[DONE]') {
-          res.write('data: [DONE]\n\n');
-          res.end();
+        if (processLine(rawLine)) {
           return;
         }
-        try {
-          const parsed = JSON.parse(payload);
-          const text = parsed?.choices?.[0]?.delta?.content ?? '';
-          writeSseText(res, text);
-        } catch {
-          // Ignore malformed keepalive chunk
+      }
+    }
+
+    if (!bufferOverflow && buffer.trim().length > 0) {
+      for (const rawLine of buffer.split('\n')) {
+        if (processLine(rawLine)) {
+          return;
         }
       }
     }
@@ -354,11 +381,15 @@ async function forwardOpenAiCompatibleStream(upstreamRes, req, res) {
     reader.releaseLock();
   }
 
-  res.write('data: [DONE]\n\n');
-  res.end();
+  if (!bufferOverflow && !signal?.aborted && !res.destroyed && !res.writableEnded && (sawDone || sawFinishReason)) {
+    res.write('data: [DONE]\n\n');
+  }
+  if (!res.writableEnded) {
+    res.end();
+  }
 }
 
-async function forwardGeminiStream(upstreamRes, req, res) {
+async function forwardGeminiStream(upstreamRes, req, res, signal) {
   const contentType = upstreamRes.headers.get('content-type') ?? '';
   if (!upstreamRes.body || contentType.includes('application/json')) {
     const data = await upstreamRes.json();
@@ -387,13 +418,36 @@ async function forwardGeminiStream(upstreamRes, req, res) {
   const reader = upstreamRes.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let bufferOverflow = false;
+
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(':') || !line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    try {
+      const parsed = JSON.parse(payload);
+      const parts = parsed?.candidates?.[0]?.content?.parts ?? [];
+      for (const part of parts) {
+        if (typeof part?.text === 'string' && part.text.length > 0) {
+          writeSseText(res, part.text);
+        }
+      }
+    } catch {
+      // Ignore malformed SSE comment
+    }
+  };
 
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
       if (buffer.length > MAX_SSE_BUFFER_BYTES) {
+        bufferOverflow = true;
         await reader.cancel();
         break;
       }
@@ -401,29 +455,25 @@ async function forwardGeminiStream(upstreamRes, req, res) {
       buffer = lines.pop() ?? '';
 
       for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          const parsed = JSON.parse(payload);
-          const parts = parsed?.candidates?.[0]?.content?.parts ?? [];
-          for (const part of parts) {
-            if (typeof part?.text === 'string' && part.text.length > 0) {
-              writeSseText(res, part.text);
-            }
-          }
-        } catch {
-          // Ignore malformed SSE comment
-        }
+        processLine(rawLine);
+      }
+    }
+
+    if (!bufferOverflow && buffer.trim().length > 0) {
+      for (const rawLine of buffer.split('\n')) {
+        processLine(rawLine);
       }
     }
   } finally {
     reader.releaseLock();
   }
 
-  res.write('data: [DONE]\n\n');
-  res.end();
+  if (!bufferOverflow && !signal?.aborted && !res.destroyed && !res.writableEnded) {
+    res.write('data: [DONE]\n\n');
+  }
+  if (!res.writableEnded) {
+    res.end();
+  }
 }
 
 async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
@@ -477,7 +527,7 @@ async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
 
   const controller = new AbortController();
   const timeoutTimer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-  req.on('close', () => {
+  res.on('close', () => {
     clearTimeout(timeoutTimer);
     if (!res.writableEnded) {
       controller.abort();
@@ -525,7 +575,7 @@ async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
         return;
       }
 
-      await forwardGeminiStream(upstreamRes, req, res);
+      await forwardGeminiStream(upstreamRes, req, res, controller.signal);
       return;
     }
 
@@ -568,7 +618,7 @@ async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
         return;
       }
 
-      await forwardOpenAiCompatibleStream(upstreamRes, req, res);
+      await forwardOpenAiCompatibleStream(upstreamRes, req, res, controller.signal);
       return;
     }
   } catch (err) {

@@ -120,4 +120,64 @@ describe('OllamaAdapter', () => {
       expect(normalized.code).toBe('ABORTED');
     }
   });
+
+  it('rejects truncated NDJSON streams without done=true and flushes trailing lines on clean EOF', async () => {
+    const encoder = new TextEncoder();
+    const truncatedStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `${JSON.stringify({ message: { content: 'Partial ' }, done: false })}\n`,
+          ),
+        );
+        controller.close();
+      },
+    });
+    const truncatedFetch = vi.fn(
+      async () => new Response(truncatedStream, { status: 200 }),
+    ) as unknown as typeof fetch;
+
+    const adapter = new OllamaAdapter({ fetchImpl: truncatedFetch });
+    await expect(async () => {
+      for await (const _chunk of adapter.streamChat({
+        requestId: 'req-ollama-trunc',
+        modelId: 'ollama:llama3.2',
+        messages: [{ role: 'user', content: 'Hi' }],
+        isIncognito: false,
+      })) {
+        // drain
+      }
+    }).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      fallbackEligible: true,
+    });
+
+    const trailingStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `${JSON.stringify({ message: { content: 'Final' }, done: true })}`,
+          ),
+        );
+        controller.close();
+      },
+    });
+    const trailingFetch = vi.fn(
+      async () => new Response(trailingStream, { status: 200 }),
+    ) as unknown as typeof fetch;
+    const trailingAdapter = new OllamaAdapter({ fetchImpl: trailingFetch });
+    const chunks = [];
+    for await (const chunk of trailingAdapter.streamChat({
+      requestId: 'req-ollama-trailing',
+      modelId: 'ollama:llama3.2',
+      messages: [{ role: 'user', content: 'Hi' }],
+      isIncognito: false,
+    })) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual([
+      { type: 'delta', text: 'Final' },
+      { type: 'done', finishReason: 'stop' },
+    ]);
+  });
 });

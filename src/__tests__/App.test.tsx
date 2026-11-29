@@ -271,7 +271,11 @@ describe('EFER AI App integration', () => {
       await user.click(screen.getByRole('button', { name: /Add Custom API/i }));
 
       const byokForm = screen.getByRole('form', { name: 'Custom API configuration' });
-      await user.selectOptions(within(byokForm).getByLabelText('Quick Preset'), 'groq');
+      const presetSelect = within(byokForm).getByLabelText('Quick Preset');
+      expect(
+        within(presetSelect).getByRole('option', { name: /Anthropic/i }),
+      ).toBeDisabled();
+      await user.selectOptions(presetSelect, 'groq');
       expect(within(byokForm).getByLabelText('Base URL')).toHaveValue(
         'https://api.groq.com/openai/v1',
       );
@@ -402,13 +406,13 @@ describe('EFER AI App integration', () => {
           updatedAt: '2026-11-28T00:00:00.000Z',
         },
         {
-          id: 'byok-fal-media',
-          presetId: 'fal',
-          displayName: 'Fal Studio',
-          baseUrl: 'https://fal.run',
-          modelId: 'fal-ai/flux/schnell',
-          apiKey: 'fal_test_2222',
-          capabilities: ['image', 'video'],
+          id: 'byok-deepseek-coder',
+          presetId: 'deepseek',
+          displayName: 'DeepSeek Coder',
+          baseUrl: 'https://api.deepseek.com/v1',
+          modelId: 'deepseek-coder',
+          apiKey: 'sk_test_2222',
+          capabilities: ['chat', 'code', 'image', 'video'],
           enabled: true,
           createdAt: '2026-11-28T00:00:00.000Z',
           updatedAt: '2026-11-28T00:00:00.000Z',
@@ -426,21 +430,22 @@ describe('EFER AI App integration', () => {
     );
     const savedList = screen.getByRole('list', { name: 'Saved custom APIs' });
     expect(within(savedList).getByText('Groq Reasoning')).toBeInTheDocument();
-    expect(within(savedList).getByText('Fal Studio')).toBeInTheDocument();
+    expect(within(savedList).getByText('DeepSeek Coder')).toBeInTheDocument();
+    // Unsupported media capability tags are stripped cleanly from legacy configs
+    expect(within(savedList).queryByText('Image')).not.toBeInTheDocument();
+    expect(within(savedList).queryByText('Video')).not.toBeInTheDocument();
     expect(screen.getByText('Local Ollama')).toBeInTheDocument();
 
-    // Filter by capability tag: video -> only Fal Studio matches
-    await user.type(searchInput, 'video');
+    // Filter by capability tag: code -> DeepSeek Coder matches, Groq Reasoning does not
+    await user.type(searchInput, 'code');
     expect(within(savedList).queryByText('Groq Reasoning')).not.toBeInTheDocument();
-    expect(within(savedList).getByText('Fal Studio')).toBeInTheDocument();
-    expect(screen.queryByText('Local Ollama')).not.toBeInTheDocument();
-    expect(screen.getByText(/No local or built-in providers match/i)).toBeInTheDocument();
+    expect(within(savedList).getByText('DeepSeek Coder')).toBeInTheDocument();
 
-    // Clear and filter by local model / provider name: ollama
+    // Clear and filter by local execution capability: local -> hides BYOK, keeps Local Ollama
     await user.click(screen.getByRole('button', { name: 'Clear model search' }));
-    await user.type(searchInput, 'ollama');
+    await user.type(searchInput, 'local');
     expect(screen.getByText('Local Ollama')).toBeInTheDocument();
-    expect(screen.queryByText('EFER Demo Provider')).not.toBeInTheDocument();
+    expect(screen.queryByText('Server Proxy (/api/*)')).not.toBeInTheDocument();
     expect(screen.getByText(/No saved custom APIs match/i)).toBeInTheDocument();
 
     // Clear and filter by capability tag shared across BYOK + local: think
@@ -448,12 +453,14 @@ describe('EFER AI App integration', () => {
     await user.type(searchInput, 'think');
     const updatedSavedList = screen.getByRole('list', { name: 'Saved custom APIs' });
     expect(within(updatedSavedList).getByText('Groq Reasoning')).toBeInTheDocument();
-    expect(within(updatedSavedList).queryByText('Fal Studio')).not.toBeInTheDocument();
+    expect(within(updatedSavedList).queryByText('DeepSeek Coder')).not.toBeInTheDocument();
     expect(screen.getByText('Local Ollama')).toBeInTheDocument();
 
     // Clear restores all providers cleanly
     await user.click(screen.getByRole('button', { name: 'Clear model search' }));
-    expect(within(screen.getByRole('list', { name: 'Saved custom APIs' })).getByText('Fal Studio')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('list', { name: 'Saved custom APIs' })).getByText('DeepSeek Coder'),
+    ).toBeInTheDocument();
     expect(screen.getByText('EFER Demo Provider')).toBeInTheDocument();
   });
 
@@ -486,13 +493,13 @@ describe('EFER AI App integration', () => {
           updatedAt: '2026-11-28T00:00:00.000Z',
         },
         {
-          id: 'byok-vision-studio',
-          presetId: 'fal',
-          displayName: 'Vision Studio',
-          baseUrl: 'https://fal.run',
-          modelId: 'fal-ai/flux/schnell',
-          apiKey: 'fal_test_vision',
-          capabilities: ['image'],
+          id: 'byok-think-studio',
+          presetId: 'groq',
+          displayName: 'Think Studio',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          modelId: 'deepseek-r1-distill-llama-70b',
+          apiKey: 'gsk_test_think',
+          capabilities: ['chat', 'think'],
           enabled: true,
           createdAt: '2026-11-28T00:00:00.000Z',
           updatedAt: '2026-11-28T00:00:00.000Z',
@@ -510,46 +517,46 @@ describe('EFER AI App integration', () => {
     );
     const savedList = screen.getByRole('list', { name: 'Saved custom APIs' });
 
+    const filterGroup = screen.getByRole('group', {
+      name: 'Filter providers by capability tag',
+    });
+    expect(within(filterGroup).queryByRole('button', { name: 'Image' })).not.toBeInTheDocument();
+    expect(within(filterGroup).queryByRole('button', { name: 'Video' })).not.toBeInTheDocument();
+    expect(within(filterGroup).queryByRole('button', { name: 'Audio' })).not.toBeInTheDocument();
+
     // Typing "code" strictly filters by code capability (excludes "Code Notes" whose name contains "Code" without code capability)
     await user.type(searchInput, 'code');
     expect(within(savedList).getByText('Code Assistant')).toBeInTheDocument();
     expect(within(savedList).queryByText('Code Notes')).not.toBeInTheDocument();
-    expect(within(savedList).queryByText('Vision Studio')).not.toBeInTheDocument();
+    expect(within(savedList).queryByText('Think Studio')).not.toBeInTheDocument();
 
-    // Clear and type prefix "im" to trigger capability auto-suggestions
+    // Clear and type prefix "loc" to trigger Local capability auto-suggestion
     await user.click(screen.getByRole('button', { name: 'Clear model search' }));
-    await user.type(searchInput, 'im');
+    await user.type(searchInput, 'loc');
 
     const suggestionList = await screen.findByRole('listbox', {
       name: 'Capability tag suggestions',
     });
-    const imageOption = within(suggestionList).getByRole('option', { name: /Image/i });
-    await user.click(imageOption);
+    const localOption = within(suggestionList).getByRole('option', { name: /Local/i });
+    await user.click(localOption);
 
-    // Selecting suggestion activates the Image filter button, clears "im", and hides non-vision providers
-    const filterGroup = screen.getByRole('group', {
-      name: 'Filter providers by capability tag',
-    });
+    // Selecting suggestion activates the Local filter button, clears "loc", and hides non-local providers
     expect(
-      within(filterGroup).getByRole('button', { name: 'Image' }),
+      within(filterGroup).getByRole('button', { name: 'Local' }),
     ).toHaveAttribute('aria-pressed', 'true');
     expect(searchInput).toHaveValue('');
 
-    const imageFilteredSavedList = screen.getByRole('list', {
-      name: 'Saved custom APIs',
-    });
-    expect(within(imageFilteredSavedList).getByText('Vision Studio')).toBeInTheDocument();
-    expect(within(imageFilteredSavedList).queryByText('Code Assistant')).not.toBeInTheDocument();
-    expect(screen.getByText('Server Proxy (/api/*)')).toBeInTheDocument();
-    expect(screen.queryByText('Local Ollama')).not.toBeInTheDocument();
-    expect(screen.queryByText('EFER Demo Provider')).not.toBeInTheDocument();
+    expect(screen.getByText(/No saved custom APIs match/i)).toBeInTheDocument();
+    expect(screen.getByText('Local Ollama')).toBeInTheDocument();
+    expect(screen.getByText('EFER Demo Provider')).toBeInTheDocument();
+    expect(screen.queryByText('Server Proxy (/api/*)')).not.toBeInTheDocument();
 
     // Reset restores all custom and modular providers
     await user.click(screen.getByRole('button', { name: 'Reset' }));
     expect(
       within(screen.getByRole('list', { name: 'Saved custom APIs' })).getByText('Code Notes'),
     ).toBeInTheDocument();
-    expect(screen.getByText('Local Ollama')).toBeInTheDocument();
+    expect(screen.getByText('Server Proxy (/api/*)')).toBeInTheDocument();
   });
 
 

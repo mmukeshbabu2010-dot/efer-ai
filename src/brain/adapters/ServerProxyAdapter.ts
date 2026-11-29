@@ -138,37 +138,125 @@ export class ServerProxyAdapter implements ProviderAdapter {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let sawDone = false;
+
+      const onAbort = () => {
+        void reader.cancel().catch(() => undefined);
+      };
+      request.signal?.addEventListener('abort', onAbort, { once: true });
+
+      const parseSseLine = (
+        rawLine: string,
+      ): { isDone?: boolean; text?: string } | null => {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(':') || !line.startsWith('data:')) {
+          return null;
+        }
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') {
+          return { isDone: true };
+        }
+        try {
+          const parsed = JSON.parse(payload) as { text?: string; error?: string };
+          if (parsed.error) {
+            throw new NormalizedBrainError({
+              code: 'PROVIDER_UNAVAILABLE',
+              message: 'Backend /api/chat proxy reported a streaming error.',
+              providerId: this.id,
+              modelId: request.modelId,
+              retryable: true,
+              fallbackEligible: true,
+            });
+          }
+          return parsed.text ? { text: parsed.text } : null;
+        } catch (parseErr) {
+          if (parseErr instanceof NormalizedBrainError) {
+            throw parseErr;
+          }
+          return null;
+        }
+      };
+
       try {
         while (true) {
           if (request.signal?.aborted) {
             throw new DOMException('The operation was aborted.', 'AbortError');
           }
-          const { done, value } = await reader.read();
-          if (done) break;
+          let readResult: ReadableStreamReadResult<Uint8Array>;
+          try {
+            readResult = await reader.read();
+          } catch (readErr) {
+            if (
+              request.signal?.aborted ||
+              (readErr instanceof DOMException && readErr.name === 'AbortError')
+            ) {
+              throw new DOMException('The operation was aborted.', 'AbortError');
+            }
+            throw new NormalizedBrainError({
+              code: 'PROVIDER_UNAVAILABLE',
+              message: 'Backend /api/chat proxy stream was interrupted before completing.',
+              providerId: this.id,
+              modelId: request.modelId,
+              retryable: true,
+              fallbackEligible: true,
+            });
+          }
+          const { done, value } = readResult;
+          if (done) {
+            buffer += decoder.decode();
+            break;
+          }
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split('\n');
           buffer = lines.pop() ?? '';
           for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line.startsWith('data:')) continue;
-            const payload = line.slice(5).trim();
-            if (payload === '[DONE]') {
+            const item = parseSseLine(rawLine);
+            if (!item) continue;
+            if (item.isDone) {
+              sawDone = true;
               yield { type: 'done', finishReason: 'stop' };
               return;
             }
-            try {
-              const parsed = JSON.parse(payload) as { text?: string };
-              if (parsed.text) {
-                yield { type: 'delta', text: parsed.text };
-              }
-            } catch {
-              // Ignore malformed SSE comment/keepalive chunk
+            if (item.text) {
+              yield { type: 'delta', text: item.text };
+            }
+          }
+        }
+
+        if (buffer.trim().length > 0) {
+          for (const rawLine of buffer.split('\n')) {
+            const item = parseSseLine(rawLine);
+            if (!item) continue;
+            if (item.isDone) {
+              sawDone = true;
+              yield { type: 'done', finishReason: 'stop' };
+              return;
+            }
+            if (item.text) {
+              yield { type: 'delta', text: item.text };
             }
           }
         }
       } finally {
+        request.signal?.removeEventListener('abort', onAbort);
         reader.releaseLock();
       }
+
+      if (request.signal?.aborted) {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }
+
+      if (!sawDone) {
+        throw new NormalizedBrainError({
+          code: 'PROVIDER_UNAVAILABLE',
+          message: 'Backend /api/chat proxy stream ended unexpectedly before completion.',
+          providerId: this.id,
+          modelId: request.modelId,
+          retryable: true,
+          fallbackEligible: true,
+        });
+      }
+
       yield { type: 'done', finishReason: 'stop' };
       return;
     }

@@ -154,54 +154,126 @@ export class OllamaAdapter implements ProviderAdapter {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let sawDone = false;
+
+    const onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+    };
+    request.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const parseNdjsonLine = (
+      rawLine: string,
+    ): { isDone?: boolean; text?: string } | null => {
+      const line = rawLine.trim();
+      if (!line) return null;
+      try {
+        const parsed = JSON.parse(line) as {
+          message?: { content?: string };
+          done?: boolean;
+          error?: string;
+        };
+        if (parsed.error) {
+          throw new NormalizedBrainError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: 'Local Ollama reported a model execution error.',
+            providerId: this.id,
+            modelId: request.modelId,
+            retryable: true,
+            fallbackEligible: true,
+          });
+        }
+        return {
+          text: parsed.message?.content || undefined,
+          isDone: Boolean(parsed.done),
+        };
+      } catch (parseErr) {
+        if (parseErr instanceof NormalizedBrainError) {
+          throw parseErr;
+        }
+        return null;
+      }
+    };
 
     try {
       while (true) {
         if (request.signal?.aborted) {
           throw new DOMException('The operation was aborted.', 'AbortError');
         }
-        const { done, value } = await reader.read();
-        if (done) break;
+        let readResult: ReadableStreamReadResult<Uint8Array>;
+        try {
+          readResult = await reader.read();
+        } catch (readErr) {
+          if (
+            request.signal?.aborted ||
+            (readErr instanceof DOMException && readErr.name === 'AbortError')
+          ) {
+            throw new DOMException('The operation was aborted.', 'AbortError');
+          }
+          throw new NormalizedBrainError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: 'Local Ollama stream was interrupted before completing.',
+            providerId: this.id,
+            modelId: request.modelId,
+            retryable: true,
+            fallbackEligible: true,
+          });
+        }
+        const { done, value } = readResult;
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
 
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
 
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line) continue;
-          try {
-            const parsed = JSON.parse(line) as {
-              message?: { content?: string };
-              done?: boolean;
-              error?: string;
-            };
-            if (parsed.error) {
-              throw new NormalizedBrainError({
-                code: 'PROVIDER_UNAVAILABLE',
-                message: 'Local Ollama reported a model execution error.',
-                providerId: this.id,
-                modelId: request.modelId,
-                retryable: true,
-                fallbackEligible: true,
-              });
-            }
-            if (parsed.message?.content) {
-              yield { type: 'delta', text: parsed.message.content };
-            }
-            if (parsed.done) {
-              yield { type: 'done', finishReason: 'stop' };
-              return;
-            }
-          } catch (parseErr) {
-            if (parseErr instanceof NormalizedBrainError) {
-              throw parseErr;
-            }
+          const item = parseNdjsonLine(rawLine);
+          if (!item) continue;
+          if (item.text) {
+            yield { type: 'delta', text: item.text };
+          }
+          if (item.isDone) {
+            sawDone = true;
+            yield { type: 'done', finishReason: 'stop' };
+            return;
+          }
+        }
+      }
+
+      if (buffer.trim().length > 0) {
+        for (const rawLine of buffer.split('\n')) {
+          const item = parseNdjsonLine(rawLine);
+          if (!item) continue;
+          if (item.text) {
+            yield { type: 'delta', text: item.text };
+          }
+          if (item.isDone) {
+            sawDone = true;
+            yield { type: 'done', finishReason: 'stop' };
+            return;
           }
         }
       }
     } finally {
+      request.signal?.removeEventListener('abort', onAbort);
       reader.releaseLock();
+    }
+
+    if (request.signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+
+    if (!sawDone) {
+      throw new NormalizedBrainError({
+        code: 'PROVIDER_UNAVAILABLE',
+        message: 'Local Ollama stream ended unexpectedly before completion.',
+        providerId: this.id,
+        modelId: request.modelId,
+        retryable: true,
+        fallbackEligible: true,
+      });
     }
 
     yield { type: 'done', finishReason: 'stop' };

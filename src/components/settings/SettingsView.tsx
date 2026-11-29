@@ -96,9 +96,6 @@ type SettingsCapabilityFilterId =
   | 'chat'
   | 'code'
   | 'think'
-  | 'image'
-  | 'video'
-  | 'audio'
   | 'local';
 
 interface SettingsCapabilityFilterDef {
@@ -115,9 +112,6 @@ const SETTINGS_CAPABILITY_FILTERS: SettingsCapabilityFilterDef[] = [
     label: 'Think',
     aliases: ['think', 'thinking', 'reason', 'reasoning'],
   },
-  { id: 'image', label: 'Image', aliases: ['image', 'vision'] },
-  { id: 'video', label: 'Video', aliases: ['video'] },
-  { id: 'audio', label: 'Audio', aliases: ['audio', 'voice'] },
   { id: 'local', label: 'Local', aliases: ['local', 'offline'] },
 ];
 
@@ -138,12 +132,6 @@ function hasModelCapability(
       return model.capabilities.code;
     case 'think':
       return model.capabilities.reasoning;
-    case 'image':
-      return Boolean(model.capabilities.image || model.capabilities.vision);
-    case 'video':
-      return Boolean(model.capabilities.video);
-    case 'audio':
-      return Boolean(model.capabilities.audio);
     case 'local':
       return model.capabilities.localExecution;
   }
@@ -814,7 +802,7 @@ export function SettingsView({
                     setIsSearchFocused(false);
                   }
                 }}
-                placeholder="Search saved BYOK providers or local models by name or capability (e.g. code, think, image)..."
+                placeholder="Search saved BYOK providers or local models by name or capability (e.g. code, think, local)..."
                 className="flex-1 min-w-0 h-full bg-transparent text-xs sm:text-sm text-text-primary placeholder:text-placeholder focus:outline-none"
               />
               {modelSearchQuery.trim().length > 0 && (
@@ -1050,7 +1038,11 @@ export function SettingsView({
                     className="w-full h-9 px-2.5 rounded-[10px] bg-bg border border-border text-xs text-text-primary focus:outline-none focus:border-accent"
                   >
                     {BYOK_PRESETS.map((preset) => (
-                      <option key={preset.id} value={preset.id}>
+                      <option
+                        key={preset.id}
+                        value={preset.id}
+                        disabled={!preset.supportedInBrowser}
+                      >
                         {preset.label}
                       </option>
                     ))}

@@ -211,6 +211,10 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   }, [memories]);
 
   useEffect(() => {
+    saveByokUsageToStorage(byokUsage);
+  }, [byokUsage]);
+
+  useEffect(() => {
     activeCapabilityModeRef.current = activeCapabilityMode;
   }, [activeCapabilityMode]);
 
@@ -582,20 +586,13 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     (id: string) => {
       const next = byokProviders.filter((item) => item.id !== id);
       syncByokList(next);
-      setByokUsage((prev) => {
-        const cleaned = removeByokProviderUsage(prev, id);
-        if (cleaned !== prev) {
-          saveByokUsageToStorage(cleaned);
-        }
-        return cleaned;
-      });
+      setByokUsage((prev) => removeByokProviderUsage(prev, id));
     },
     [byokProviders, syncByokList],
   );
 
   const resetByokUsage = useCallback(() => {
     setByokUsage({});
-    saveByokUsageToStorage({});
   }, []);
 
   const testByokConnection = useCallback(
@@ -647,15 +644,17 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   }, []);
 
   const removeDraftAttachment = useCallback((attachmentId: string) => {
-    setDraftAttachments((prev) => {
-      const removed = prev.find((item) => item.id === attachmentId);
-      if (removed?.previewUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
-        URL.revokeObjectURL(removed.previewUrl);
-      }
-      const next = prev.filter((item) => item.id !== attachmentId);
-      draftAttachmentsRef.current = next;
-      return next;
-    });
+    const removed = draftAttachmentsRef.current.find(
+      (item) => item.id === attachmentId,
+    );
+    if (removed?.previewUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+      URL.revokeObjectURL(removed.previewUrl);
+    }
+    const next = draftAttachmentsRef.current.filter(
+      (item) => item.id !== attachmentId,
+    );
+    draftAttachmentsRef.current = next;
+    setDraftAttachments(next);
     setAttachmentError(null);
   }, []);
 
@@ -728,11 +727,9 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     }
 
     if (accepted.length > 0 && isMountedRef.current) {
-      setDraftAttachments((prev) => {
-        const next = [...prev, ...accepted].slice(0, 3);
-        draftAttachmentsRef.current = next;
-        return next;
-      });
+      const next = [...draftAttachmentsRef.current, ...accepted].slice(0, 3);
+      draftAttachmentsRef.current = next;
+      setDraftAttachments(next);
     }
   }, []);
 
@@ -835,31 +832,37 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       if (threadId === activeConversationIdRef.current) {
         stopGeneration();
       }
-      setConversations((prev) => {
-        const remaining = prev.filter((item) => item.id !== threadId);
-        if (activeConversationId === threadId) {
-          if (remaining.length > 0) {
-            setActiveConversationId(remaining[0].id);
-          } else {
-            const timestamp = formatCurrentTime();
-            idSequenceRef.current += 1;
-            const fallbackId = `thread-${Date.now()}-${idSequenceRef.current}`;
-            const fresh: Conversation = {
-              id: fallbackId,
-              title: 'New conversation',
-              capabilityId: 'general-chat',
-              messages: [],
-              createdAt: timestamp,
-              updatedAt: timestamp,
-            };
-            setActiveConversationId(fallbackId);
-            return [fresh];
-          }
-        }
-        return remaining;
-      });
+      const current = conversationsRef.current;
+      const remaining = current.filter((item) => item.id !== threadId);
+
+      if (remaining.length === 0) {
+        const timestamp = formatCurrentTime();
+        idSequenceRef.current += 1;
+        const fallbackId = `thread-${Date.now()}-${idSequenceRef.current}`;
+        const fresh: Conversation = {
+          id: fallbackId,
+          title: 'New conversation',
+          capabilityId: 'general-chat',
+          messages: [],
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+        conversationsRef.current = [fresh];
+        setConversations([fresh]);
+        activeConversationIdRef.current = fallbackId;
+        setActiveConversationId(fallbackId);
+        return;
+      }
+
+      conversationsRef.current = remaining;
+      setConversations(remaining);
+      if (activeConversationIdRef.current === threadId) {
+        const nextActiveId = remaining[0].id;
+        activeConversationIdRef.current = nextActiveId;
+        setActiveConversationId(nextActiveId);
+      }
     },
-    [activeConversationId, stopGeneration],
+    [stopGeneration],
   );
 
   const selectCapability = useCallback((capabilityId: CapabilityId) => {
@@ -1163,11 +1166,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
             ) {
               const byokId = event.modelId.slice(CLIENT_BYOK_MODEL_PREFIX.length);
               if (byokId) {
-                setByokUsage((prev) => {
-                  const next = incrementByokProviderUsage(prev, byokId);
-                  saveByokUsageToStorage(next);
-                  return next;
-                });
+                setByokUsage((prev) => incrementByokProviderUsage(prev, byokId));
               }
             }
             const activeModel = brain.models.getModel(event.modelId);

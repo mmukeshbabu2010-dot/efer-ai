@@ -67,7 +67,7 @@ export const INITIAL_MODEL_CATALOG: ModelDescriptor[] = [
       streaming: true,
       code: true,
       reasoning: true,
-      vision: true,
+      vision: false,
       localExecution: false,
     },
     contextWindowTokens: 32768,

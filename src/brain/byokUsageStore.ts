@@ -5,8 +5,22 @@ export const BYOK_USAGE_STORAGE_KEY = 'efer-byok-usage-v1';
 const MAX_DAILY_BUCKETS = 14;
 const MAX_STORED_PROVIDERS = 100;
 const MAX_RAW_STORAGE_BYTES = 128_000;
-const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_KEY_PATTERN = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isValidDateKey(key: string): boolean {
+  if (!DATE_KEY_PATTERN.test(key)) return false;
+  const [yearStr, monthStr, dayStr] = key.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  const parsed = new Date(year, month - 1, day);
+  return (
+    parsed.getFullYear() === year &&
+    parsed.getMonth() === month - 1 &&
+    parsed.getDate() === day
+  );
+}
 
 export interface ByokProviderUsage {
   totalMessages: number;
@@ -64,7 +78,7 @@ function sanitizeDailyCounts(raw: unknown): Record<string, number> {
         const [key, value] = entry;
         return (
           !UNSAFE_KEYS.has(key) &&
-          DATE_KEY_PATTERN.test(key) &&
+          isValidDateKey(key) &&
           typeof value === 'number' &&
           Number.isFinite(value) &&
           value > 0

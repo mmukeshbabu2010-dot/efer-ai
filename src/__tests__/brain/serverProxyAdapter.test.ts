@@ -105,4 +105,69 @@ describe('ServerProxyAdapter', () => {
     expect(normalized.code).toBe('RATE_LIMITED');
     expect(normalized.fallbackEligible).toBe(true);
   });
+
+  it('rejects truncated SSE streams and mid-stream read errors as PROVIDER_UNAVAILABLE', async () => {
+    const encoder = new TextEncoder();
+    const truncatedStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(`data: ${JSON.stringify({ text: 'Partial ' })}\n\n`),
+        );
+        controller.close();
+      },
+    });
+    const truncatedFetch = vi.fn(
+      async () =>
+        new Response(truncatedStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+    ) as unknown as typeof fetch;
+
+    const adapter = new ServerProxyAdapter({ fetchImpl: truncatedFetch });
+    await expect(async () => {
+      for await (const _chunk of adapter.streamChat({
+        requestId: 'req-proxy-trunc',
+        modelId: 'proxy:gemini-flash',
+        messages: [{ role: 'user', content: 'Hello' }],
+        isIncognito: false,
+      })) {
+        // drain
+      }
+    }).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      fallbackEligible: true,
+    });
+
+    const trailingStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(`data: ${JSON.stringify({ text: 'Clean' })}\n\n`),
+        );
+        controller.enqueue(encoder.encode('data: [DONE]'));
+        controller.close();
+      },
+    });
+    const trailingFetch = vi.fn(
+      async () =>
+        new Response(trailingStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+    ) as unknown as typeof fetch;
+    const trailingAdapter = new ServerProxyAdapter({ fetchImpl: trailingFetch });
+    const chunks = [];
+    for await (const chunk of trailingAdapter.streamChat({
+      requestId: 'req-proxy-trailing',
+      modelId: 'proxy:gemini-flash',
+      messages: [{ role: 'user', content: 'Hello' }],
+      isIncognito: false,
+    })) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual([
+      { type: 'delta', text: 'Clean' },
+      { type: 'done', finishReason: 'stop' },
+    ]);
+  });
 });

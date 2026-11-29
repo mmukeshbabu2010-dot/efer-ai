@@ -4,6 +4,7 @@ import {
   getByokSparklineSeries,
   getRecentDayKeys,
   incrementByokProviderUsage,
+  isValidDateKey,
   loadByokUsageFromStorage,
   removeByokProviderUsage,
   saveByokUsageToStorage,
@@ -57,7 +58,16 @@ describe('byokUsageStore', () => {
     expect(storage.getItem(BYOK_USAGE_STORAGE_KEY)).toBeNull();
   });
 
-  it('ignores malformed payloads and prototype-polluting keys when loading', () => {
+  it('ignores malformed payloads, invalid calendar dates, and prototype-polluting keys when loading', () => {
+    expect(isValidDateKey('2026-11-29')).toBe(true);
+    expect(isValidDateKey('2024-02-29')).toBe(true);
+    expect(isValidDateKey('2026-02-29')).toBe(false);
+    expect(isValidDateKey('2026-02-30')).toBe(false);
+    expect(isValidDateKey('2026-04-31')).toBe(false);
+    expect(isValidDateKey('2026-13-01')).toBe(false);
+    expect(isValidDateKey('2026-00-01')).toBe(false);
+    expect(isValidDateKey('2026-01-00')).toBe(false);
+
     const storage = createMemoryStorage();
     storage.setItem(
       BYOK_USAGE_STORAGE_KEY,
@@ -66,7 +76,12 @@ describe('byokUsageStore', () => {
         'bad-zero': { totalMessages: 0, dailyCounts: {} },
         'valid-id': {
           totalMessages: 4,
-          dailyCounts: { '2026-11-29': 3, invalid: 10 },
+          dailyCounts: {
+            '2026-11-29': 3,
+            '2026-02-30': 5,
+            '2026-13-01': 2,
+            invalid: 10,
+          },
         },
       }),
     );
