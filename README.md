@@ -24,6 +24,7 @@ A privacy-first, local-first AI workspace built with React, TypeScript, Tailwind
 
 - Normal conversation history is stored on the current browser profile and origin in IndexedDB (`efer-ai-local-workspace`, schema version 1). It is not uploaded to an EFER server or synced to another device.
 - The local workspace snapshot is restored when the app opens and updates are written after a short debounce. Interrupted streaming messages are restored with an `aborted` status while preserving any partial response text.
+- Conversation data is not encrypted by EFER AI. Anyone with access to the browser profile or code executing on the same origin may be able to read it; do not treat IndexedDB as a secure vault.
 - Incognito conversations are never included in the IndexedDB snapshot. Composer drafts, temporary attachment previews, API keys, and provider credentials are also excluded from this conversation store.
 - BYOK provider metadata and credentials continue to use their separately documented browser-storage policy. Browser storage is not a secure vault; same-origin malicious scripts or browser extensions may access it.
 - If IndexedDB is blocked or unavailable, the app remains usable for the current session and Settings reports that conversations may not survive a refresh. Clearing this browser's site data can permanently remove local conversations.

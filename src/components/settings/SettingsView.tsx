@@ -741,7 +741,7 @@ export function SettingsView({
                       ? 'IndexedDB is unavailable here. Conversations remain in memory and may be lost when this page closes.'
                       : 'A local save or restore failed. Your current session remains available, but recent changes may not survive a refresh.'}
             </p>
-            <p className="text-[11px] text-text-tertiary">Local-only storage · Incognito chats and API keys are excluded · Browser data can be cleared from browser settings.</p>
+            <p className="text-[11px] text-text-tertiary">Local-only and not encrypted by EFER AI · Incognito chats and API keys are excluded · Browser data can be cleared from browser settings.</p>
           </div>
           <span className="ml-auto shrink-0 text-[10px] font-medium uppercase tracking-wide text-text-secondary">
             {localPersistenceStatus === 'ready' ? 'On device' : localPersistenceStatus}

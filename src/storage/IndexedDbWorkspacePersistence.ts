@@ -102,10 +102,10 @@ export function createIndexedDbWorkspacePersistence(
       const database = await openDatabase();
       const transaction = database.transaction(SNAPSHOT_STORE, 'readonly');
       const done = transactionDone(transaction);
-      const snapshot = await requestResult(
+      const snapshotRequest = requestResult<WorkspaceSnapshot | undefined>(
         transaction.objectStore(SNAPSHOT_STORE).get(SNAPSHOT_ID),
-      ) as WorkspaceSnapshot | undefined;
-      await done;
+      );
+      const [snapshot] = await Promise.all([snapshotRequest, done]);
       if (!snapshot) return null;
       if (snapshot.schemaVersion !== DATABASE_VERSION || !Array.isArray(snapshot.conversations)) {
         throw new Error('The saved local workspace uses an unsupported storage format.');
@@ -127,7 +127,12 @@ export function createIndexedDbWorkspacePersistence(
         const database = await openDatabase();
         const transaction = database.transaction(SNAPSHOT_STORE, 'readwrite');
         const done = transactionDone(transaction);
-        transaction.objectStore(SNAPSHOT_STORE).put(snapshot);
+        try {
+          transaction.objectStore(SNAPSHOT_STORE).put(snapshot);
+        } catch (error) {
+          await done.catch(() => undefined);
+          throw error;
+        }
         await done;
       });
       writeQueue = write;
