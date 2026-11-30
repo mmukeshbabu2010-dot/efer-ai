@@ -28,6 +28,15 @@ describe('OllamaAdapter', () => {
     expect(() => normalizeOllamaBaseUrl('http://169.254.169.254/latest/meta-data')).toThrow(
       /metadata/i,
     );
+    expect(() => normalizeOllamaBaseUrl('http://0.0.0.0:11434')).toThrow(
+      /metadata/i,
+    );
+    expect(() => normalizeOllamaBaseUrl('http://[fe80::1]:11434')).toThrow(
+      /metadata/i,
+    );
+    expect(() => normalizeOllamaBaseUrl('http://[fd00:ec2::254]:11434')).toThrow(
+      /metadata/i,
+    );
   });
 
   it('checks /api/tags health honestly on success and unreachable failure', async () => {
@@ -42,6 +51,9 @@ describe('OllamaAdapter', () => {
     const okStatus = await adapter.checkHealth();
     expect(okStatus.healthy).toBe(true);
     expect(okStatus.detail).toContain('2 local models detected');
+    expect((healthyFetch as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]).toMatchObject({
+      redirect: 'error',
+    });
 
     const failingFetch = vi.fn(async () => {
       throw new Error('Connection refused');

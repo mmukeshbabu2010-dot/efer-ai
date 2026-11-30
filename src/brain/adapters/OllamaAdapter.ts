@@ -25,7 +25,12 @@ export function normalizeOllamaBaseUrl(rawUrl: string): string {
   }
   const hostname = parsed.hostname.toLowerCase();
   if (
+    hostname === '0.0.0.0' ||
     hostname.startsWith('169.254.') ||
+    hostname.startsWith('[fe80:') ||
+    hostname.startsWith('fe80:') ||
+    hostname === '[fd00:ec2::254]' ||
+    hostname === 'fd00:ec2::254' ||
     hostname === 'metadata.google.internal' ||
     hostname === 'metadata'
   ) {
@@ -65,6 +70,7 @@ export class OllamaAdapter implements ProviderAdapter {
     try {
       const response = await this.fetchImpl(`${this.baseUrl}/api/tags`, {
         method: 'GET',
+        redirect: 'error',
       });
       if (!response.ok) {
         return {
@@ -108,6 +114,7 @@ export class OllamaAdapter implements ProviderAdapter {
     try {
       response = await this.fetchImpl(`${this.baseUrl}/api/chat`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: modelName,
