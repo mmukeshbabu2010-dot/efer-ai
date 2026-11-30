@@ -46,6 +46,17 @@ interface ThreadViewProps {
 const LONG_PRESS_DURATION_MS = 500;
 const LONG_PRESS_MOVE_THRESHOLD_PX = 8;
 
+function getPreferredScrollBehavior(): ScrollBehavior {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return 'auto';
+  }
+  return 'smooth';
+}
+
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
@@ -89,6 +100,7 @@ export function ThreadView({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const messageRefs = useRef<Record<string, HTMLElement | null>>({});
   const openMenuRef = useRef<HTMLDivElement | null>(null);
+  const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const longPressTimerRef = useRef<number | null>(null);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef<boolean>(false);
@@ -138,7 +150,10 @@ export function ThreadView({
 
   useEffect(() => {
     if (!isSearchOpen) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      bottomRef.current?.scrollIntoView({
+        behavior: getPreferredScrollBehavior(),
+        block: 'end',
+      });
     }
   }, [conversation.messages.length, isSearchOpen]);
 
@@ -158,7 +173,10 @@ export function ThreadView({
   useEffect(() => {
     if (!activeMatchedMessageId) return;
     const target = messageRefs.current[activeMatchedMessageId];
-    target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target?.scrollIntoView({
+      behavior: getPreferredScrollBehavior(),
+      block: 'center',
+    });
   }, [activeMatchedMessageId, clampedMatchIndex]);
 
   useEffect(() => {
@@ -170,6 +188,12 @@ export function ThreadView({
   useEffect(() => {
     if (!openMenuMessageId) return;
 
+    const frame = window.requestAnimationFrame(() => {
+      const firstItem =
+        openMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])');
+      firstItem?.focus();
+    });
+
     const handleOutside = (event: MouseEvent) => {
       if (openMenuRef.current && !openMenuRef.current.contains(event.target as Node)) {
         setOpenMenuMessageId(null);
@@ -178,13 +202,18 @@ export function ThreadView({
 
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        const triggerId = openMenuMessageId;
         setOpenMenuMessageId(null);
+        window.requestAnimationFrame(() => {
+          menuTriggerRefs.current[triggerId]?.focus();
+        });
       }
     };
 
     document.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleEscape);
     return () => {
+      window.cancelAnimationFrame(frame);
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEscape);
     };
@@ -398,6 +427,9 @@ export function ThreadView({
         className="relative inline-flex items-center"
       >
         <button
+          ref={(el) => {
+            menuTriggerRefs.current[message.id] = el;
+          }}
           type="button"
           onClick={(event) => {
             event.stopPropagation();

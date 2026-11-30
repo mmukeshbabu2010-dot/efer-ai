@@ -52,6 +52,8 @@ interface SettingsViewProps {
   serverProxyStatus: ServerProxyStatus | null;
   isCheckingProxy: boolean;
   byokProviders?: ByokProviderConfig[];
+  byokMigrationWarning?: string | null;
+  onDismissByokMigrationWarning?: () => void;
   byokUsage?: ByokUsageMap;
   onAddByokProvider?: (
     draft: ByokProviderDraft,
@@ -207,6 +209,8 @@ export function SettingsView({
   serverProxyStatus,
   isCheckingProxy,
   byokProviders = [],
+  byokMigrationWarning = null,
+  onDismissByokMigrationWarning,
   byokUsage = {},
   onAddByokProvider,
   onUpdateByokProvider,
@@ -272,12 +276,16 @@ export function SettingsView({
     [availableModels],
   );
   const proxyModels = useMemo(
-    () => availableModels.filter((m) => m.providerId === 'server-proxy'),
+    () =>
+      availableModels.filter(
+        (m) => m.providerId === 'server-proxy' && m.availability !== 'planned',
+      ),
     [availableModels],
   );
 
   const ollamaDescriptor = ollamaModels[0];
-  const proxyDescriptor = proxyModels[0];
+  const proxyDescriptor =
+    proxyModels.find((m) => m.availability === 'active') ?? proxyModels[0];
   const ggufPlanned = availableModels.find(
     (model) => model.providerId === 'local-gguf',
   );
@@ -763,6 +771,11 @@ export function SettingsView({
                 aria-autocomplete="list"
                 aria-expanded={isSuggestionsVisible}
                 aria-controls="efer-capability-suggestions"
+                aria-activedescendant={
+                  isSuggestionsVisible && capabilitySuggestions[highlightedSuggestionIndex]
+                    ? `efer-capability-suggestion-${capabilitySuggestions[highlightedSuggestionIndex].id}`
+                    : undefined
+                }
                 value={modelSearchQuery}
                 onFocus={() => setIsSearchFocused(true)}
                 onBlur={() => setIsSearchFocused(false)}
@@ -831,6 +844,7 @@ export function SettingsView({
                   const isHighlighted = index === highlightedSuggestionIndex;
                   return (
                     <button
+                      id={`efer-capability-suggestion-${suggestion.id}`}
                       key={suggestion.id}
                       type="button"
                       role="option"
@@ -870,7 +884,7 @@ export function SettingsView({
                 type="button"
                 aria-pressed={selectedCapabilityFilters.length === 0}
                 onClick={() => setSelectedCapabilityFilters([])}
-                className={`h-7 px-2.5 rounded-[9px] border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+                className={`min-h-9 sm:min-h-0 sm:h-7 px-3 sm:px-2.5 rounded-[9px] border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
                   selectedCapabilityFilters.length === 0
                     ? 'bg-accent-soft border-accent text-text-primary'
                     : 'bg-card border-border text-text-secondary hover:text-text-primary'
@@ -886,7 +900,7 @@ export function SettingsView({
                     type="button"
                     aria-pressed={isSelected}
                     onClick={() => toggleCapabilityFilter(cap.id)}
-                    className={`h-7 px-2.5 rounded-[9px] border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+                    className={`min-h-9 sm:min-h-0 sm:h-7 px-3 sm:px-2.5 rounded-[9px] border text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
                       isSelected
                         ? 'bg-accent-soft border-accent text-text-primary'
                         : 'bg-card border-border text-text-secondary hover:text-text-primary'
@@ -977,8 +991,8 @@ export function SettingsView({
                 )}
               </div>
               <p className="text-xs text-text-secondary">
-                Connect OpenAI-compatible endpoints or Google Gemini REST directly from your browser
-                when supported by the provider&apos;s CORS policy.
+                Connect OpenAI-compatible endpoints directly from your browser when supported by
+                the provider&apos;s CORS policy.
               </p>
             </div>
 
@@ -1005,6 +1019,33 @@ export function SettingsView({
               </button>
             )}
           </div>
+
+          {byokMigrationWarning && (
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-3 p-3.5 rounded-card bg-warning/10 border border-warning/40 text-xs text-text-primary leading-relaxed"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertCircle className="w-4 h-4 text-warning mt-0.5 shrink-0" aria-hidden="true" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-text-primary">
+                    Credential storage recovery notice
+                  </p>
+                  <p className="text-text-secondary">{byokMigrationWarning}</p>
+                </div>
+              </div>
+              {onDismissByokMigrationWarning && (
+                <button
+                  type="button"
+                  onClick={onDismissByokMigrationWarning}
+                  aria-label="Dismiss credential migration warning"
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-[8px] text-text-secondary hover:text-text-primary hover:bg-card transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
 
           {isByokFormOpen && (
             <form
@@ -1280,8 +1321,8 @@ export function SettingsView({
             <div className="p-4 rounded-card bg-card border border-border text-xs text-text-secondary leading-relaxed">
               No custom APIs saved yet. Click{' '}
               <span className="font-medium text-text-primary">+ Add Custom API</span> to connect
-              OpenAI, Google Gemini, Groq, OpenRouter, DeepSeek, Together AI, Fal.ai, or any
-              custom OpenAI-compatible endpoint.
+              OpenAI, Groq, OpenRouter, DeepSeek, Together AI, Fal.ai, or any custom
+              OpenAI-compatible endpoint.
             </div>
           ) : filteredByokProviders.length === 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-card bg-card border border-border text-xs text-text-secondary">
@@ -1415,7 +1456,7 @@ export function SettingsView({
                           type="button"
                           aria-label={`Edit ${provider.displayName}`}
                           onClick={() => openEditByokForm(provider)}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-[9px] border border-border bg-card-subtle text-text-secondary hover:text-text-primary hover:border-accent transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                          className="inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-[9px] border border-border bg-card-subtle text-text-secondary hover:text-text-primary hover:border-accent transition-colors focus-visible:outline-2 focus-visible:outline-accent"
                         >
                           <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
@@ -1437,7 +1478,7 @@ export function SettingsView({
                               dedupeKey: 'byok-delete',
                             });
                           }}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-[9px] border border-border bg-card-subtle text-text-secondary hover:text-danger hover:border-danger/40 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                          className="inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-[9px] border border-border bg-card-subtle text-text-secondary hover:text-danger hover:border-danger/40 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
@@ -1829,9 +1870,7 @@ export function SettingsView({
                   <span>{serverProxyStatus.detail}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-6 text-text-secondary font-mono">
-                  <span>
-                    Gemini: {serverProxyStatus.configured.gemini ? 'Configured' : 'Not set'}
-                  </span>
+                  <span>Gemini: Deferred</span>
                   <span>
                     Groq: {serverProxyStatus.configured.groq ? 'Configured' : 'Not set'}
                   </span>

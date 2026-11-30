@@ -68,11 +68,11 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
   },
   {
     id: 'gemini',
-    label: 'Google Gemini',
+    label: 'Google Gemini (Deferred — terms review)',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     defaultModelPlaceholder: 'gemini-2.5-flash',
     protocol: 'gemini',
-    supportedInBrowser: true,
+    supportedInBrowser: false,
   },
   {
     id: 'groq',
@@ -265,8 +265,37 @@ export function isAnthropicBrowserUnsupported(
   }
 }
 
+export function isGeminiBrowserDeferred(
+  presetId: ByokPresetId,
+  baseUrl: string,
+): boolean {
+  if (presetId === 'gemini') return true;
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com';
+  } catch {
+    return false;
+  }
+}
+
 export const ANTHROPIC_BROWSER_UNSUPPORTED_ERROR =
   'Direct Anthropic Messages API is not supported in browser BYOK yet. Use an OpenAI-compatible gateway with "Custom / Other".';
+
+export const GEMINI_BROWSER_DEFERRED_ERROR =
+  'Google Gemini integration is currently deferred pending age eligibility and provider terms review.';
+
+export function getUnsupportedBrowserProviderReason(
+  presetId: ByokPresetId,
+  baseUrl: string,
+): string | null {
+  if (isAnthropicBrowserUnsupported(presetId, baseUrl)) {
+    return ANTHROPIC_BROWSER_UNSUPPORTED_ERROR;
+  }
+  if (isGeminiBrowserDeferred(presetId, baseUrl)) {
+    return GEMINI_BROWSER_DEFERRED_ERROR;
+  }
+  return null;
+}
 
 export function detectByokProtocol(
   presetId: ByokPresetId,
@@ -347,7 +376,9 @@ export function configToModelDescriptor(
   const presetLabel =
     BYOK_PRESETS.find((p) => p.id === config.presetId)?.label ?? 'Custom API';
   const hasKey = config.apiKey.trim().length > 0;
-  const unsupported = isAnthropicBrowserUnsupported(config.presetId, config.baseUrl);
+  const unsupported = Boolean(
+    getUnsupportedBrowserProviderReason(config.presetId, config.baseUrl),
+  );
   return {
     id: toByokRegistryModelId(config.id),
     providerId: CLIENT_BYOK_PROVIDER_ID,
@@ -365,6 +396,9 @@ export function validateByokDraft(
 ): { ok: true; normalizedBaseUrl: string; cleanName: string; cleanModelId: string; cleanApiKey: string; tags: ByokCapabilityTag[] } | { ok: false; error: string } {
   if (draft.presetId === 'anthropic') {
     return { ok: false, error: ANTHROPIC_BROWSER_UNSUPPORTED_ERROR };
+  }
+  if (draft.presetId === 'gemini') {
+    return { ok: false, error: GEMINI_BROWSER_DEFERRED_ERROR };
   }
 
   const cleanName = stripControlChars(draft.displayName).slice(0, 80);
@@ -385,8 +419,12 @@ export function validateByokDraft(
     };
   }
 
-  if (isAnthropicBrowserUnsupported(draft.presetId, normalizedBaseUrl)) {
-    return { ok: false, error: ANTHROPIC_BROWSER_UNSUPPORTED_ERROR };
+  const unsupportedReason = getUnsupportedBrowserProviderReason(
+    draft.presetId,
+    normalizedBaseUrl,
+  );
+  if (unsupportedReason) {
+    return { ok: false, error: unsupportedReason };
   }
 
   const cleanModelId = stripControlChars(draft.modelId).slice(0, 160);
@@ -443,16 +481,21 @@ function readCredentialMap(storage: Storage | null): Record<string, string> {
 function writeCredentialMap(
   storage: Storage | null,
   map: Record<string, string>,
-): void {
-  if (!storage) return;
+): boolean {
+  const hasEntries = Object.keys(map).length > 0;
+  if (!storage) {
+    return !hasEntries;
+  }
   try {
-    if (Object.keys(map).length === 0) {
+    if (!hasEntries) {
       storage.removeItem(BYOK_CREDENTIALS_STORAGE_KEY);
-    } else {
-      storage.setItem(BYOK_CREDENTIALS_STORAGE_KEY, JSON.stringify(map));
+      return storage.getItem(BYOK_CREDENTIALS_STORAGE_KEY) === null;
     }
+    const serialized = JSON.stringify(map);
+    storage.setItem(BYOK_CREDENTIALS_STORAGE_KEY, serialized);
+    return storage.getItem(BYOK_CREDENTIALS_STORAGE_KEY) === serialized;
   } catch {
-    // Ignore storage quota or private browsing write errors
+    return false;
   }
 }
 
@@ -501,7 +544,9 @@ function sanitizeStoredConfig(
     : sessionCreds[id] ?? persistentCreds[id] ?? '';
   const apiKey = separatedKey || legacyKey;
   const hasKey = apiKey.length > 0;
-  const unsupported = isAnthropicBrowserUnsupported(presetId, baseUrl);
+  const unsupported = Boolean(
+    getUnsupportedBrowserProviderReason(presetId, baseUrl),
+  );
 
   return {
     hadLegacyKey,
@@ -528,17 +573,43 @@ function sanitizeStoredConfig(
   };
 }
 
-export function loadByokProvidersFromStorage(
+export const BYOK_MIGRATION_FAILED_WARNING =
+  'Legacy BYOK API key migration could not write to browser credential storage. Your original configuration was preserved so no keys were lost—please back up and re-save your keys.';
+
+export interface ByokStorageWriteOptions {
+  preserveLegacyOnCredentialFailure?: boolean;
+}
+
+export interface ByokStorageWriteResult {
+  ok: boolean;
+  credentialsSaved: boolean;
+  configSaved: boolean;
+  error?: string;
+}
+
+export interface ByokLoadResult {
+  providers: ByokProviderConfig[];
+  migrationStatus: 'none' | 'migrated' | 'failed';
+  warning?: string;
+}
+
+export function loadByokProvidersWithMigrationStatus(
   configStorage: Storage | null = getDefaultStorage(),
   sessionCredentialStorage: Storage | null = getDefaultSessionStorage(),
   persistentCredentialStorage: Storage | null = getDefaultStorage(),
-): ByokProviderConfig[] {
-  if (!configStorage) return [];
+): ByokLoadResult {
+  if (!configStorage) {
+    return { providers: [], migrationStatus: 'none' };
+  }
   try {
     const raw = configStorage.getItem(BYOK_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      return { providers: [], migrationStatus: 'none' };
+    }
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) {
+      return { providers: [], migrationStatus: 'none' };
+    }
     const sessionCreds = readCredentialMap(sessionCredentialStorage);
     const persistentCreds = readCredentialMap(persistentCredentialStorage);
     const items: ByokProviderConfig[] = [];
@@ -560,17 +631,38 @@ export function loadByokProvidersFromStorage(
       }
     }
     if (needsMigration) {
-      saveByokProvidersToStorage(
+      const saveResult = saveByokProvidersToStorage(
         items,
         configStorage,
         sessionCredentialStorage,
         persistentCredentialStorage,
+        { preserveLegacyOnCredentialFailure: true },
       );
+      if (!saveResult.ok || !saveResult.credentialsSaved || !saveResult.configSaved) {
+        return {
+          providers: items,
+          migrationStatus: 'failed',
+          warning: saveResult.error ?? BYOK_MIGRATION_FAILED_WARNING,
+        };
+      }
+      return { providers: items, migrationStatus: 'migrated' };
     }
-    return items;
+    return { providers: items, migrationStatus: 'none' };
   } catch {
-    return [];
+    return { providers: [], migrationStatus: 'none' };
   }
+}
+
+export function loadByokProvidersFromStorage(
+  configStorage: Storage | null = getDefaultStorage(),
+  sessionCredentialStorage: Storage | null = getDefaultSessionStorage(),
+  persistentCredentialStorage: Storage | null = getDefaultStorage(),
+): ByokProviderConfig[] {
+  return loadByokProvidersWithMigrationStatus(
+    configStorage,
+    sessionCredentialStorage,
+    persistentCredentialStorage,
+  ).providers;
 }
 
 export function saveByokProvidersToStorage(
@@ -578,7 +670,8 @@ export function saveByokProvidersToStorage(
   configStorage: Storage | null = getDefaultStorage(),
   sessionCredentialStorage: Storage | null = getDefaultSessionStorage(),
   persistentCredentialStorage: Storage | null = getDefaultStorage(),
-): void {
+  options: ByokStorageWriteOptions = {},
+): ByokStorageWriteResult {
   const sessionCreds: Record<string, string> = {};
   const persistentCreds: Record<string, string> = {};
 
@@ -592,6 +685,9 @@ export function saveByokProvidersToStorage(
         sessionCreds[provider.id] = cleanKey;
       }
     }
+    const unsupported = Boolean(
+      getUnsupportedBrowserProviderReason(provider.presetId, provider.baseUrl),
+    );
     return {
       id: provider.id,
       presetId: provider.presetId,
@@ -599,35 +695,71 @@ export function saveByokProvidersToStorage(
       baseUrl: provider.baseUrl,
       modelId: provider.modelId,
       capabilities: provider.capabilities,
-      enabled: cleanKey.length > 0 && provider.enabled,
+      enabled: !unsupported && cleanKey.length > 0 && provider.enabled,
       rememberKeyOnDevice: remember,
       createdAt: provider.createdAt,
       updatedAt: provider.updatedAt,
     };
   });
 
+  // Verify separated credential writes before scrubbing/updating config storage.
+  const sessionSaved = writeCredentialMap(sessionCredentialStorage, sessionCreds);
+  const persistentSaved = writeCredentialMap(
+    persistentCredentialStorage,
+    persistentCreds,
+  );
+  const credentialsSaved = sessionSaved && persistentSaved;
+
+  if (!credentialsSaved && options.preserveLegacyOnCredentialFailure) {
+    return {
+      ok: false,
+      credentialsSaved: false,
+      configSaved: false,
+      error: BYOK_MIGRATION_FAILED_WARNING,
+    };
+  }
+
+  let configSaved = true;
   if (configStorage) {
     try {
       if (configOnlyRecords.length === 0) {
         configStorage.removeItem(BYOK_STORAGE_KEY);
+        configSaved = configStorage.getItem(BYOK_STORAGE_KEY) === null;
       } else {
-        configStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(configOnlyRecords));
+        const serialized = JSON.stringify(configOnlyRecords);
+        configStorage.setItem(BYOK_STORAGE_KEY, serialized);
+        configSaved = configStorage.getItem(BYOK_STORAGE_KEY) === serialized;
       }
     } catch {
-      // Ignore storage quota or private browsing write errors
+      configSaved = false;
     }
   }
 
-  writeCredentialMap(sessionCredentialStorage, sessionCreds);
-  writeCredentialMap(persistentCredentialStorage, persistentCreds);
+  if (!credentialsSaved || !configSaved) {
+    return {
+      ok: false,
+      credentialsSaved,
+      configSaved,
+      error: !credentialsSaved
+        ? 'Could not write BYOK API credentials to browser storage (quota or privacy restriction).'
+        : 'Could not write BYOK provider configuration to browser storage.',
+    };
+  }
+
+  return {
+    ok: true,
+    credentialsSaved: true,
+    configSaved: true,
+  };
 }
 
 export function clearByokCredentialsFromStorage(
   sessionCredentialStorage: Storage | null = getDefaultSessionStorage(),
   persistentCredentialStorage: Storage | null = getDefaultStorage(),
-): void {
-  writeCredentialMap(sessionCredentialStorage, {});
-  writeCredentialMap(persistentCredentialStorage, {});
+): boolean {
+  const sessionCleared = writeCredentialMap(sessionCredentialStorage, {});
+  const persistentCleared = writeCredentialMap(persistentCredentialStorage, {});
+  return sessionCleared && persistentCleared;
 }
 
 export interface ClientByokAdapterOptions {
@@ -751,6 +883,7 @@ export class ClientByokAdapter implements ProviderAdapter {
   private readonly storage: Storage | null;
   private readonly sessionCredStorage: Storage | null;
   private staticProviders: ByokProviderConfig[] | null;
+  private lastMigrationWarning: string | null = null;
 
   constructor(options: ClientByokAdapterOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -763,20 +896,34 @@ export class ClientByokAdapter implements ProviderAdapter {
     this.staticProviders = options.providers ?? null;
   }
 
-  getProviders(): ByokProviderConfig[] {
+  getLastMigrationWarning(): string | null {
+    return this.lastMigrationWarning;
+  }
+
+  getProvidersWithMigrationStatus(): ByokLoadResult {
     if (this.staticProviders !== null) {
-      return this.staticProviders;
+      return { providers: this.staticProviders, migrationStatus: 'none' };
     }
-    return loadByokProvidersFromStorage(
+    const result = loadByokProvidersWithMigrationStatus(
       this.storage,
       this.sessionCredStorage,
       this.storage,
     );
+    if (result.migrationStatus === 'failed' && result.warning) {
+      this.lastMigrationWarning = result.warning;
+    } else if (result.migrationStatus === 'migrated') {
+      this.lastMigrationWarning = null;
+    }
+    return result;
   }
 
-  setProviders(providers: ByokProviderConfig[]): void {
+  getProviders(): ByokProviderConfig[] {
+    return this.getProvidersWithMigrationStatus().providers;
+  }
+
+  setProviders(providers: ByokProviderConfig[]): ByokStorageWriteResult {
     this.staticProviders = providers;
-    saveByokProvidersToStorage(
+    return saveByokProvidersToStorage(
       providers,
       this.storage,
       this.sessionCredStorage,
@@ -799,7 +946,7 @@ export class ClientByokAdapter implements ProviderAdapter {
       provider &&
         provider.enabled &&
         provider.apiKey.trim().length > 0 &&
-        !isAnthropicBrowserUnsupported(provider.presetId, provider.baseUrl),
+        !getUnsupportedBrowserProviderReason(provider.presetId, provider.baseUrl),
     );
   }
 
@@ -813,7 +960,7 @@ export class ClientByokAdapter implements ProviderAdapter {
       if (
         provider.enabled &&
         provider.apiKey.trim().length > 0 &&
-        !isAnthropicBrowserUnsupported(provider.presetId, provider.baseUrl)
+        !getUnsupportedBrowserProviderReason(provider.presetId, provider.baseUrl)
       ) {
         registry.upsertModel(configToModelDescriptor(provider));
       }
@@ -825,7 +972,7 @@ export class ClientByokAdapter implements ProviderAdapter {
       (p) =>
         p.enabled &&
         p.apiKey.trim().length > 0 &&
-        !isAnthropicBrowserUnsupported(p.presetId, p.baseUrl),
+        !getUnsupportedBrowserProviderReason(p.presetId, p.baseUrl),
     ).length;
     return {
       providerId: this.id,
@@ -848,6 +995,13 @@ export class ClientByokAdapter implements ProviderAdapter {
         detail: ANTHROPIC_BROWSER_UNSUPPORTED_ERROR,
       };
     }
+    if (input.presetId === 'gemini') {
+      return {
+        providerId: this.id,
+        healthy: false,
+        detail: GEMINI_BROWSER_DEFERRED_ERROR,
+      };
+    }
 
     let normalizedUrl: string;
     try {
@@ -861,11 +1015,15 @@ export class ClientByokAdapter implements ProviderAdapter {
       };
     }
 
-    if (isAnthropicBrowserUnsupported(input.presetId, normalizedUrl)) {
+    const unsupportedReason = getUnsupportedBrowserProviderReason(
+      input.presetId,
+      normalizedUrl,
+    );
+    if (unsupportedReason) {
       return {
         providerId: this.id,
         healthy: false,
-        detail: ANTHROPIC_BROWSER_UNSUPPORTED_ERROR,
+        detail: unsupportedReason,
       };
     }
 
@@ -973,18 +1131,20 @@ export class ClientByokAdapter implements ProviderAdapter {
 
   async *streamChat(request: BrainRequest): AsyncIterable<ProviderRawChunk> {
     const config = this.findProviderForModel(request.modelId);
+    const unsupportedReason = config
+      ? getUnsupportedBrowserProviderReason(config.presetId, config.baseUrl)
+      : null;
     if (
       !config ||
       !config.enabled ||
       !config.apiKey.trim() ||
-      isAnthropicBrowserUnsupported(config.presetId, config.baseUrl)
+      unsupportedReason
     ) {
       throw new NormalizedBrainError({
         code: 'MODEL_UNSUPPORTED',
         message:
-          config && isAnthropicBrowserUnsupported(config.presetId, config.baseUrl)
-            ? ANTHROPIC_BROWSER_UNSUPPORTED_ERROR
-            : 'Custom BYOK provider is missing an API key or is disabled.',
+          unsupportedReason ??
+          'Custom BYOK provider is missing an API key or is disabled.',
         providerId: this.id,
         modelId: request.modelId,
         retryable: false,

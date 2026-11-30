@@ -438,7 +438,7 @@ export function MemoryView({
                           type="button"
                           onClick={() => startEditing(item)}
                           aria-label="Edit memory"
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-[9px] border border-border bg-card-subtle text-text-secondary hover:text-text-primary hover:border-accent transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                          className="inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-[9px] border border-border bg-card-subtle text-text-secondary hover:text-text-primary hover:border-accent transition-colors focus-visible:outline-2 focus-visible:outline-accent"
                         >
                           <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
@@ -446,7 +446,7 @@ export function MemoryView({
                           type="button"
                           onClick={() => handleDeleteMemory(item.id)}
                           aria-label="Delete memory"
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-[9px] border border-border bg-card-subtle text-text-secondary hover:text-danger hover:border-danger/40 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                          className="inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-[9px] border border-border bg-card-subtle text-text-secondary hover:text-danger hover:border-danger/40 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>

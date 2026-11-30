@@ -43,6 +43,7 @@ export function ByokUsageSparkline({
     count: point.count,
   }));
   const maxCount = Math.max(1, ...data.map((d) => d.count));
+  const total7Days = data.reduce((sum, d) => sum + d.count, 0);
 
   return (
     <div className="inline-flex items-center gap-2 shrink-0">
@@ -52,7 +53,7 @@ export function ByokUsageSparkline({
       <div
         role="img"
         aria-label={`7-Day Activity sparkline for ${providerName}`}
-        className="shrink-0"
+        className="w-[92px] h-[24px] shrink-0"
       >
         <AreaChart
           width={92}
@@ -76,6 +77,9 @@ export function ByokUsageSparkline({
           />
         </AreaChart>
       </div>
+      <span className="sr-only">
+        7-day total: {total7Days} {total7Days === 1 ? 'message' : 'messages'}
+      </span>
     </div>
   );
 }

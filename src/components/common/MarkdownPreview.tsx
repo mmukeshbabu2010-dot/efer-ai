@@ -272,21 +272,21 @@ export function MarkdownPreview({
       const key = `h-${blockKey++}`;
       if (level === 1) {
         blocks.push(
-          <h1 key={key} className="text-lg font-bold text-text-primary">
+          <h3 key={key} className="text-lg font-bold text-text-primary">
             {renderInlineMarkdown(text, key, highlightQuery)}
-          </h1>,
+          </h3>,
         );
       } else if (level === 2) {
         blocks.push(
-          <h2 key={key} className="text-base font-semibold text-text-primary">
+          <h4 key={key} className="text-base font-semibold text-text-primary">
             {renderInlineMarkdown(text, key, highlightQuery)}
-          </h2>,
+          </h4>,
         );
       } else {
         blocks.push(
-          <h3 key={key} className="text-sm font-semibold text-text-primary">
+          <h5 key={key} className="text-sm font-semibold text-text-primary">
             {renderInlineMarkdown(text, key, highlightQuery)}
-          </h3>,
+          </h5>,
         );
       }
       i += 1;

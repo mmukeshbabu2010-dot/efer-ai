@@ -8,7 +8,7 @@ A privacy-first, local-first AI workspace built with React, TypeScript, Tailwind
 - **Provider Adapters**:
   - **EFER Demo** (`mock-demo`): Built-in deterministic streaming simulator for offline testing and flow verification.
   - **Local Ollama** (`local-ollama`): Connects directly to your local Ollama HTTP runtime (default `http://localhost:11434`, requires Ollama CORS access when running in a browser).
-  - **Server Proxy** (`/api/chat`, `server-proxy`): Routes requests through the Node production server (`server.js`) using server-side environment variables (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`) without ever storing secrets in the browser.
+  - **Server Proxy** (`/api/chat`, `server-proxy`): Routes requests through the Node production server (`server.js`) or Vercel serverless API routes (`api/chat.js`, `api/providers.js`) using server-side environment variables (`GROQ_API_KEY`, `OPENROUTER_API_KEY`) without ever storing secrets in the browser. (Gemini integration is currently deferred pending age eligibility and provider terms review.)
 - **EFER Memory & Privacy Controls**:
   - Add, search, edit, categorize, and delete long-term notes stored in browser `localStorage` (`efer-memory-v1`).
   - Save non-Incognito conversation messages to Memory and pause/resume memory injection per thread (`Remember this chat`).
@@ -21,15 +21,14 @@ A privacy-first, local-first AI workspace built with React, TypeScript, Tailwind
 
 ## Server Environment Variables
 
-To enable live external providers behind `server.js` (`/api/chat` and `/api/health`):
+To enable live external providers behind `server.js` or Vercel `/api/*` (`/api/chat` and `/api/providers`):
 
 ```bash
-GEMINI_API_KEY=...
 GROQ_API_KEY=...
 OPENROUTER_API_KEY=...
 ```
 
-Keys are read exclusively on the server and are never exposed to client code or browser storage. When an env key is absent, `/api/chat` returns an explicit `503` error rather than simulating live provider responses.
+Keys are read exclusively on the server and are never exposed to client code or browser storage. When an env key is absent, `/api/chat` returns an explicit `503` error rather than simulating live provider responses. Gemini proxy and browser BYOK remain disabled until age eligibility and terms review are completed.
 
 ## Scripts
 

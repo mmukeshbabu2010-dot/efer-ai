@@ -4,7 +4,7 @@ import {
   CLIENT_BYOK_MODEL_PREFIX,
   CLIENT_BYOK_PROVIDER_ID,
   ClientByokAdapter,
-  loadByokProvidersFromStorage,
+  loadByokProvidersWithMigrationStatus,
   saveByokProvidersToStorage,
   toByokRegistryModelId,
   validateByokDraft,
@@ -157,12 +157,32 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
 
   const [serverProxyStatus, setServerProxyStatus] = useState<ServerProxyStatus | null>(null);
   const [isCheckingProxy, setIsCheckingProxy] = useState<boolean>(false);
-  const [byokProviders, setByokProviders] = useState<ByokProviderConfig[]>(() => {
+  const initialByokRef = useRef<{
+    providers: ByokProviderConfig[];
+    warning: string | null;
+  } | null>(null);
+  if (!initialByokRef.current) {
     const adapter = brain.adapters.get(CLIENT_BYOK_PROVIDER_ID);
-    return adapter instanceof ClientByokAdapter
-      ? adapter.getProviders()
-      : loadByokProvidersFromStorage();
-  });
+    if (adapter instanceof ClientByokAdapter) {
+      const result = adapter.getProvidersWithMigrationStatus();
+      initialByokRef.current = {
+        providers: result.providers,
+        warning: result.warning ?? adapter.getLastMigrationWarning(),
+      };
+    } else {
+      const result = loadByokProvidersWithMigrationStatus();
+      initialByokRef.current = {
+        providers: result.providers,
+        warning: result.warning ?? null,
+      };
+    }
+  }
+  const [byokProviders, setByokProviders] = useState<ByokProviderConfig[]>(
+    () => initialByokRef.current?.providers ?? [],
+  );
+  const [byokMigrationWarning, setByokMigrationWarning] = useState<string | null>(
+    () => initialByokRef.current?.warning ?? null,
+  );
   const [byokUsage, setByokUsage] = useState<ByokUsageMap>(() =>
     loadByokUsageFromStorage(),
   );
@@ -428,11 +448,18 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
 
   const syncByokList = useCallback(
     (nextProviders: ByokProviderConfig[]) => {
-      saveByokProvidersToStorage(nextProviders);
       const adapter = brain.adapters.get(CLIENT_BYOK_PROVIDER_ID);
+      let writeResult;
       if (adapter instanceof ClientByokAdapter) {
-        adapter.setProviders(nextProviders);
+        writeResult = adapter.setProviders(nextProviders);
         adapter.syncModelsToRegistry(brain.models);
+      } else {
+        writeResult = saveByokProvidersToStorage(nextProviders);
+      }
+      if (!writeResult.ok && writeResult.error) {
+        setByokMigrationWarning(writeResult.error);
+      } else if (writeResult.ok) {
+        setByokMigrationWarning(null);
       }
       setByokProviders(nextProviders);
       setModelsVersion((prev) => prev + 1);
@@ -1649,6 +1676,8 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     isCheckingProxy,
     checkServerProxy,
     byokProviders,
+    byokMigrationWarning,
+    dismissByokMigrationWarning: () => setByokMigrationWarning(null),
     byokUsage,
     addByokProvider,
     updateByokProvider,

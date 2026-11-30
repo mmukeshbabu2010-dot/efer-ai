@@ -35,7 +35,7 @@ export class ServerProxyAdapter implements ProviderAdapter {
   }
 
   supportsModel(modelId: string): boolean {
-    return modelId.startsWith('proxy:');
+    return modelId.startsWith('proxy:') && modelId !== 'proxy:gemini-flash';
   }
 
   async inspectProxyProviders(): Promise<ServerProxyStatus> {

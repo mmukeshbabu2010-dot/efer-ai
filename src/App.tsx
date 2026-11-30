@@ -48,6 +48,9 @@ function AppShell() {
   const [threadSearchQuery, setThreadSearchQuery] = useState<string>('');
   const [composerForceSendTick, setComposerForceSendTick] = useState<number>(0);
   const wasOnlineRef = useRef<boolean>(isOnline);
+  const shownMigrationWarningRef = useRef<string | null>(null);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasMobileDrawerOpenRef = useRef<boolean>(false);
 
   const { clearAndFocusComposer, setWorkspaceNotice, workspaceNotice } = store;
 
@@ -55,6 +58,22 @@ function AppShell() {
     setIsThreadSearchOpen(false);
     setThreadSearchQuery('');
   }, [store.activeConversationId, store.activeView.kind, store.isIncognito]);
+
+  useEffect(() => {
+    if (!store.byokMigrationWarning) {
+      shownMigrationWarningRef.current = null;
+      return;
+    }
+    if (shownMigrationWarningRef.current === store.byokMigrationWarning) return;
+    shownMigrationWarningRef.current = store.byokMigrationWarning;
+    showToast({
+      title: 'BYOK key migration warning',
+      message: store.byokMigrationWarning,
+      variant: 'warning',
+      durationMs: 8000,
+      dedupeKey: 'byok-migration-warning',
+    });
+  }, [store.byokMigrationWarning, showToast]);
 
   useEffect(() => {
     if (!workspaceNotice) return;
@@ -79,11 +98,20 @@ function AppShell() {
   }, [isOnline, showToast]);
 
   const handleOpenMobileDrawer = () => {
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
     store.setIsMobileDrawerOpen(true);
   };
+
+  useEffect(() => {
+    if (wasMobileDrawerOpenRef.current && !store.isMobileDrawerOpen) {
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) {
+          mobileMenuButtonRef.current?.focus();
+        }
+      });
+    }
+    wasMobileDrawerOpenRef.current = store.isMobileDrawerOpen;
+  }, [store.isMobileDrawerOpen]);
 
   useEffect(() => {
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
@@ -187,6 +215,13 @@ function AppShell() {
 
   return (
     <div className="flex h-[var(--efer-app-height,100dvh)] w-full bg-bg text-text-primary overflow-hidden">
+      <a
+        href="#efer-main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-card focus:bg-accent focus:text-accent-text focus:text-xs focus:font-semibold focus:shadow-lg focus:outline-none"
+      >
+        Skip to main content
+      </a>
+
       <Sidebar
         conversations={store.conversations}
         activeConversationId={store.activeConversationId}
@@ -224,6 +259,7 @@ function AppShell() {
           isChatRemembered={isChatRemembered}
           isSearchOpen={isThreadSearchOpen}
           isDesktopSidebarOpen={store.isDesktopSidebarOpen}
+          mobileMenuButtonRef={mobileMenuButtonRef}
           onToggleDesktopSidebar={() =>
             store.setIsDesktopSidebarOpen((prev) => !prev)
           }
@@ -293,7 +329,11 @@ function AppShell() {
           </div>
         )}
 
-        <main className="flex-1 flex flex-col min-h-0">
+        <main
+          id="efer-main-content"
+          tabIndex={-1}
+          className="flex-1 flex flex-col min-h-0 focus:outline-none"
+        >
           {store.activeView.kind === 'activity' ? (
             <Suspense
               fallback={
@@ -327,6 +367,8 @@ function AppShell() {
                 serverProxyStatus={store.serverProxyStatus}
                 isCheckingProxy={store.isCheckingProxy}
                 byokProviders={store.byokProviders}
+                byokMigrationWarning={store.byokMigrationWarning}
+                onDismissByokMigrationWarning={store.dismissByokMigrationWarning}
                 byokUsage={store.byokUsage}
                 onAddByokProvider={store.addByokProvider}
                 onUpdateByokProvider={store.updateByokProvider}

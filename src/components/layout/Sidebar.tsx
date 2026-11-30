@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   Activity,
   BookmarkCheck,
@@ -96,15 +96,43 @@ export function Sidebar({
   onSelectPlannedSection,
   onSetTheme,
 }: SidebarProps) {
+  const mobileAsideRef = useRef<HTMLElement | null>(null);
+  const mobileCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     if (!isMobileOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      mobileCloseButtonRef.current?.focus();
+    });
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         onCloseMobile();
+        return;
+      }
+      if (event.key === 'Tab' && mobileAsideRef.current) {
+        const focusables = Array.from(
+          mobileAsideRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isMobileOpen, onCloseMobile]);
 
   const railContent = (
@@ -112,6 +140,7 @@ export function Sidebar({
       <div className="flex items-center justify-between gap-2 px-4 pt-[max(12px,env(safe-area-inset-top))] pb-3 border-b border-border shrink-0">
         <EferWordmark size="lg" />
         <button
+          ref={mobileCloseButtonRef}
           type="button"
           onClick={onCloseMobile}
           aria-label="Close navigation menu"
@@ -173,6 +202,7 @@ export function Sidebar({
                   <button
                     type="button"
                     disabled={isIncognito}
+                    aria-current={isSelected ? 'page' : undefined}
                     onClick={() => onSelectThread(thread.id)}
                     title={
                       isIncognito
@@ -232,6 +262,7 @@ export function Sidebar({
                 <li key={cap.id}>
                   <button
                     type="button"
+                    aria-current={isSelected ? 'page' : undefined}
                     onClick={() => onSelectCapability(cap.id)}
                     className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-card text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
                       isSelected
@@ -282,6 +313,7 @@ export function Sidebar({
                 <li key={section.id}>
                   <button
                     type="button"
+                    aria-current={isSelected ? 'page' : undefined}
                     onClick={() => onSelectPlannedSection(section.id)}
                     className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-card text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
                       isSelected
@@ -373,7 +405,10 @@ export function Sidebar({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-[288px] max-w-[85vw] h-full border-r border-border shadow-xl">
+          <aside
+            ref={mobileAsideRef}
+            className="relative z-10 w-[288px] max-w-[85vw] h-full border-r border-border shadow-xl"
+          >
             {railContent}
           </aside>
         </div>

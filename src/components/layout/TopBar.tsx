@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   BookmarkCheck,
   Download,
@@ -31,6 +31,7 @@ interface TopBarProps {
   isChatRemembered?: boolean;
   isSearchOpen: boolean;
   isDesktopSidebarOpen: boolean;
+  mobileMenuButtonRef?: RefObject<HTMLButtonElement | null>;
   onToggleDesktopSidebar: () => void;
   onOpenMobileDrawer: () => void;
   onToggleTheme: () => void;
@@ -53,6 +54,7 @@ export function TopBar({
   isChatRemembered = true,
   isSearchOpen,
   isDesktopSidebarOpen,
+  mobileMenuButtonRef,
   onToggleDesktopSidebar,
   onOpenMobileDrawer,
   onToggleTheme,
@@ -64,9 +66,16 @@ export function TopBar({
 }: TopBarProps) {
   const [isExportOpen, setIsExportOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!isExportOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      const firstItem =
+        exportMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+      firstItem?.focus();
+    });
+
     const handleOutside = (event: MouseEvent) => {
       if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
         setIsExportOpen(false);
@@ -75,20 +84,44 @@ export function TopBar({
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setIsExportOpen(false);
+        window.requestAnimationFrame(() => exportButtonRef.current?.focus());
       }
     };
     document.addEventListener('mousedown', handleOutside);
     window.addEventListener('keydown', handleEscape);
     return () => {
+      window.cancelAnimationFrame(frame);
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEscape);
     };
   }, [isExportOpen]);
 
+  const handleExportMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    );
+    if (items.length === 0) return;
+    const currentIndex = items.findIndex((item) => item === document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(currentIndex + 1) % items.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
   return (
     <header className="flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-screen py-2.5 border-b border-border bg-bg shrink-0">
       <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <button
+          ref={mobileMenuButtonRef}
           type="button"
           onClick={onOpenMobileDrawer}
           aria-label="Open navigation menu"
@@ -114,12 +147,12 @@ export function TopBar({
           <EferWordmark />
         </div>
 
-        <div className="hidden sm:flex items-baseline gap-2 min-w-0">
-          <h1 className="text-sm font-semibold text-text-primary truncate max-w-[200px] lg:max-w-[380px]">
+        <div className="flex items-baseline gap-2 min-w-0">
+          <h1 className="sr-only sm:not-sr-only sm:text-sm sm:font-semibold sm:text-text-primary sm:truncate sm:max-w-[200px] lg:max-w-[380px]">
             {title}
           </h1>
           {subtitle && (
-            <span className="text-xs text-text-secondary whitespace-nowrap shrink-0">
+            <span className="hidden sm:inline text-xs text-text-secondary whitespace-nowrap shrink-0">
               · {subtitle}
             </span>
           )}
@@ -128,8 +161,6 @@ export function TopBar({
 
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <div
-          role="status"
-          aria-live="polite"
           aria-label={
             isOnline
               ? 'Network status: Online'
@@ -226,6 +257,7 @@ export function TopBar({
 
         <div className="relative" ref={exportMenuRef}>
           <button
+            ref={exportButtonRef}
             type="button"
             disabled={!canExport}
             onClick={() => setIsExportOpen((prev) => !prev)}
@@ -253,6 +285,7 @@ export function TopBar({
             <div
               role="menu"
               aria-label="Export format"
+              onKeyDown={handleExportMenuKeyDown}
               className="absolute right-0 mt-2 w-52 p-1.5 rounded-card bg-card border border-border shadow-md z-40 space-y-1"
             >
               <button

@@ -261,6 +261,8 @@ export function Composer({
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const modelMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -366,6 +368,21 @@ export function Composer({
   }, [focusTick]);
 
   useEffect(() => {
+    if (!isModelMenuOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      const checkedItem =
+        modelMenuRef.current?.querySelector<HTMLButtonElement>(
+          '[role="menuitemradio"][aria-checked="true"]:not([disabled])',
+        ) ??
+        modelMenuRef.current?.querySelector<HTMLButtonElement>(
+          '[role="menuitemradio"]:not([disabled])',
+        );
+      checkedItem?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [isModelMenuOpen]);
+
+  useEffect(() => {
     if (!isAttachMenuOpen && !isShortcutsOpen && !isModelMenuOpen && !secretMatches) return;
     const handleOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
@@ -376,10 +393,14 @@ export function Composer({
     };
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        const wasModelOpen = isModelMenuOpen;
         setIsAttachMenuOpen(false);
         setIsShortcutsOpen(false);
         setIsModelMenuOpen(false);
         setSecretMatches(null);
+        if (wasModelOpen) {
+          window.requestAnimationFrame(() => modelTriggerRef.current?.focus());
+        }
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -802,7 +823,7 @@ export function Composer({
                       type="button"
                       onClick={() => onRemoveAttachment(att.id)}
                       aria-label={`Remove ${att.name}`}
-                      className="p-0.5 rounded-[6px] text-text-secondary hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
+                      className="inline-flex items-center justify-center min-w-6 min-h-6 rounded-[6px] text-text-secondary hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
                     >
                       <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
@@ -812,8 +833,8 @@ export function Composer({
             </div>
             {hasImageAttachment && activeModel && !activeModel.capabilities.vision && (
               <p className="text-[11px] text-warning px-1">
-                Note: {activeModel.displayName} is text-only; image pixels are previewed locally
-                and metadata is shared in context. Switch to Gemini Flash proxy for vision.
+                Note: {activeModel.displayName} is text-only; image pixels remain local in your
+                browser and only attachment metadata is shared in context.
               </p>
             )}
           </div>
@@ -931,6 +952,7 @@ export function Composer({
 
               <div className="relative flex items-center gap-2">
                 <button
+                  ref={modelTriggerRef}
                   type="button"
                   onClick={() => {
                     setIsAttachMenuOpen(false);
@@ -951,8 +973,27 @@ export function Composer({
 
                 {isModelMenuOpen && (
                   <div
+                    ref={modelMenuRef}
                     role="menu"
                     aria-label="Available models and fallback policy"
+                    onKeyDown={(event) => {
+                      const items = Array.from(
+                        event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                          '[role="menuitemradio"]:not([disabled])',
+                        ),
+                      );
+                      if (items.length === 0) return;
+                      const currentIndex = items.findIndex(
+                        (item) => item === document.activeElement,
+                      );
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        items[(currentIndex + 1) % items.length]?.focus();
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        items[(currentIndex - 1 + items.length) % items.length]?.focus();
+                      }
+                    }}
                     className="absolute right-0 bottom-full mb-2 w-72 p-2 rounded-card bg-card border border-border shadow-lg z-40 space-y-2"
                   >
                     <div className="px-2 pt-1 text-[11px] font-semibold text-text-secondary">

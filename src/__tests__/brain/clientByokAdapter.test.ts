@@ -5,6 +5,7 @@ import {
   ClientByokAdapter,
   clearByokCredentialsFromStorage,
   loadByokProvidersFromStorage,
+  loadByokProvidersWithMigrationStatus,
   maskApiKey,
   normalizeByokBaseUrl,
   saveByokProvidersToStorage,
@@ -12,7 +13,6 @@ import {
   validateByokDraft,
   type ByokProviderConfig,
 } from '../../brain/adapters/ClientByokAdapter';
-import { NormalizedBrainError } from '../../brain/errors';
 import { AdapterRegistry } from '../../brain/adapters/ProviderAdapter';
 import { MockDemoAdapter } from '../../brain/adapters/MockDemoAdapter';
 import { EferBrain } from '../../brain/eferBrain';
@@ -230,6 +230,45 @@ describe('ClientByokAdapter', () => {
     );
   });
 
+  it('preserves legacy BYOK_STORAGE_KEY and returns recovery warning when credential write fails during migration', () => {
+    const legacyPayload = JSON.stringify([
+      {
+        id: 'legacy-at-risk',
+        presetId: 'groq',
+        displayName: 'At Risk Key',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        modelId: 'llama-3.3-70b-versatile',
+        apiKey: 'gsk_must_not_be_lost_9999',
+        capabilities: ['chat'],
+        enabled: true,
+      },
+    ]);
+    localStorage.setItem(BYOK_STORAGE_KEY, legacyPayload);
+
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(function (this: Storage, key: string) {
+        if (this === sessionStorage && key === BYOK_CREDENTIALS_STORAGE_KEY) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+      });
+
+    try {
+      const result = loadByokProvidersWithMigrationStatus();
+      expect(result.migrationStatus).toBe('failed');
+      expect(result.warning).toMatch(/preserved/i);
+      expect(result.providers).toHaveLength(1);
+      expect(result.providers[0].apiKey).toBe('gsk_must_not_be_lost_9999');
+
+      // Legacy config must NOT be scrubbed if separated credential write failed
+      const storedAfterFailure = localStorage.getItem(BYOK_STORAGE_KEY) ?? '';
+      expect(storedAfterFailure).toContain('gsk_must_not_be_lost_9999');
+      expect(sessionStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
+
   it('blocks the incompatible Anthropic preset in draft validation, testConnection, and registry sync', async () => {
     const presetCheck = validateByokDraft({
       presetId: 'anthropic',
@@ -290,6 +329,84 @@ describe('ClientByokAdapter', () => {
     expect(registry.getModel(toByokRegistryModelId('legacy-anthropic'))).toBeUndefined();
   });
 
+  it('defers Google Gemini preset, hostnames, stored configs, and proxy slot pending eligibility review', async () => {
+    const presetCheck = validateByokDraft({
+      presetId: 'gemini',
+      displayName: 'My Gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      modelId: 'gemini-2.5-flash',
+      apiKey: 'AIza-test-1234',
+      capabilities: ['chat'],
+    });
+    expect(presetCheck.ok).toBe(false);
+    if (!presetCheck.ok) {
+      expect(presetCheck.error).toMatch(/deferred/i);
+    }
+
+    const customHostCheck = validateByokDraft({
+      presetId: 'custom',
+      displayName: 'Custom Gemini Host',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      modelId: 'gemini-2.5-flash',
+      apiKey: 'AIza-test-1234',
+      capabilities: ['chat'],
+    });
+    expect(customHostCheck.ok).toBe(false);
+
+    const mockFetch = vi.fn<typeof fetch>();
+    const adapter = new ClientByokAdapter({ fetchImpl: mockFetch });
+    const testResult = await adapter.testConnection({
+      presetId: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      modelId: 'gemini-2.5-flash',
+      apiKey: 'AIza-test-1234',
+    });
+    expect(testResult.healthy).toBe(false);
+    expect(testResult.detail).toMatch(/deferred/i);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    localStorage.setItem(
+      BYOK_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'legacy-gemini',
+          presetId: 'gemini',
+          displayName: 'Legacy Gemini',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          modelId: 'gemini-2.5-flash',
+          apiKey: 'AIza-legacy',
+          capabilities: ['chat'],
+          enabled: true,
+        },
+      ]),
+    );
+    const registry = new ModelRegistry();
+    expect(registry.getModel('proxy:gemini-flash')?.availability).toBe('planned');
+    registry.setProviderAvailability('server-proxy', 'active');
+    expect(registry.getModel('proxy:gemini-flash')?.availability).toBe('planned');
+
+    const loadedAdapter = new ClientByokAdapter({ fetchImpl: mockFetch });
+    loadedAdapter.syncModelsToRegistry(registry);
+    expect(loadedAdapter.supportsModel(toByokRegistryModelId('legacy-gemini'))).toBe(
+      false,
+    );
+    expect(registry.getModel(toByokRegistryModelId('legacy-gemini'))).toBeUndefined();
+
+    await expect(async () => {
+      for await (const _chunk of loadedAdapter.streamChat({
+        requestId: 'req-gem-blocked',
+        modelId: toByokRegistryModelId('legacy-gemini'),
+        isIncognito: false,
+        messages: [{ role: 'user', content: 'Hi' }],
+      })) {
+        // drain
+      }
+    }).rejects.toMatchObject({
+      code: 'MODEL_UNSUPPORTED',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('streams OpenAI-compatible SSE chunks and sends Bearer auth directly to provider URL', async () => {
     const config = makeSampleConfig();
     saveByokProvidersToStorage([config]);
@@ -336,67 +453,6 @@ describe('ClientByokAdapter', () => {
     expect(JSON.parse(String(init?.body))).toMatchObject({
       model: 'llama-3.3-70b-versatile',
       stream: true,
-    });
-  });
-
-  it('streams Google Gemini REST SSE responses and maps system/assistant roles cleanly', async () => {
-    const geminiConfig = makeSampleConfig({
-      id: 'gem-1',
-      presetId: 'gemini',
-      displayName: 'My Gemini Key',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      modelId: 'gemini-2.5-flash',
-      apiKey: 'AIza_test_browser_key_1234',
-      capabilities: ['chat', 'think', 'image'],
-    });
-    saveByokProvidersToStorage([geminiConfig]);
-
-    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        createSseStream([
-          'data: {"candidates":[{"content":{"parts":[{"text":"Gemini "}]}}]}\n\n',
-          'data: {"candidates":[{"content":{"parts":[{"text":"streaming works."}]},"finishReason":"STOP"}]}\n\n',
-        ]),
-        {
-          status: 200,
-          headers: { 'Content-Type': 'text/event-stream' },
-        },
-      ),
-    );
-
-    const adapter = new ClientByokAdapter({ fetchImpl: mockFetch });
-    const chunks: string[] = [];
-
-    for await (const chunk of adapter.streamChat({
-      requestId: 'req-gem',
-      modelId: toByokRegistryModelId(geminiConfig.id),
-      isIncognito: false,
-      messages: [
-        { role: 'system', content: 'Be concise.' },
-        { role: 'user', content: 'Hi' },
-        { role: 'assistant', content: 'Hello!' },
-        { role: 'user', content: 'Status?' },
-      ],
-    })) {
-      if (chunk.type === 'delta') chunks.push(chunk.text);
-    }
-
-    expect(chunks.join('')).toBe('Gemini streaming works.');
-    const [url, init] = mockFetch.mock.calls[0];
-    expect(url).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
-    );
-    expect(init?.redirect).toBe('error');
-    expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe(
-      geminiConfig.apiKey,
-    );
-    expect(JSON.parse(String(init?.body))).toMatchObject({
-      systemInstruction: { parts: [{ text: 'Be concise.' }] },
-      contents: [
-        { role: 'user', parts: [{ text: 'Hi' }] },
-        { role: 'model', parts: [{ text: 'Hello!' }] },
-        { role: 'user', parts: [{ text: 'Status?' }] },
-      ],
     });
   });
 
@@ -452,7 +508,7 @@ describe('ClientByokAdapter', () => {
     expect(events.some((e) => e.type === 'complete')).toBe(true);
   });
 
-  it('runs minimal 1-token testConnection checks cleanly for OpenAI-compatible and Gemini', async () => {
+  it('runs minimal 1-token testConnection checks cleanly for OpenAI-compatible endpoints', async () => {
     const mockFetch = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
@@ -480,9 +536,9 @@ describe('ClientByokAdapter', () => {
     expect(okResult.detail).toContain('Connected to gpt-4o-mini');
 
     const failResult = await adapter.testConnection({
-      presetId: 'gemini',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      modelId: 'gemini-2.5-flash',
+      presetId: 'groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      modelId: 'llama-3.3-70b-versatile',
       apiKey: 'bad-key',
     });
     expect(failResult.healthy).toBe(false);
@@ -492,15 +548,9 @@ describe('ClientByokAdapter', () => {
     expect(mockFetch.mock.calls[1][1]?.redirect).toBe('error');
   });
 
-  it('rejects truncated OpenAI/Gemini SSE streams and mid-stream read errors instead of emitting stop', async () => {
+  it('rejects truncated OpenAI-compatible SSE streams and mid-stream read errors instead of emitting stop', async () => {
     const openAiConfig = makeSampleConfig({ id: 'trunc-openai' });
-    const geminiConfig = makeSampleConfig({
-      id: 'trunc-gemini',
-      presetId: 'gemini',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      modelId: 'gemini-2.5-flash',
-    });
-    saveByokProvidersToStorage([openAiConfig, geminiConfig]);
+    saveByokProvidersToStorage([openAiConfig]);
 
     const truncatedOpenAiFetch = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(
@@ -525,27 +575,6 @@ describe('ClientByokAdapter', () => {
       code: 'PROVIDER_UNAVAILABLE',
       fallbackEligible: true,
     });
-
-    const truncatedGeminiFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        createSseStream([
-          'data: {"candidates":[{"content":{"parts":[{"text":"Halfway"}]}}]}\n\n',
-        ]),
-        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-      ),
-    );
-    const geminiAdapter = new ClientByokAdapter({ fetchImpl: truncatedGeminiFetch });
-
-    await expect(async () => {
-      for await (const _chunk of geminiAdapter.streamChat({
-        requestId: 'req-trunc-gem',
-        modelId: toByokRegistryModelId(geminiConfig.id),
-        isIncognito: false,
-        messages: [{ role: 'user', content: 'Hi' }],
-      })) {
-        // drain
-      }
-    }).rejects.toBeInstanceOf(NormalizedBrainError);
 
     const readErrorStream = new ReadableStream<Uint8Array>({
       start(controller) {

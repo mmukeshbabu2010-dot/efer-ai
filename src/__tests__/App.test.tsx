@@ -131,16 +131,25 @@ describe('EFER AI App integration', () => {
     expect(input).toHaveValue('Typing still works cleanly');
   });
 
-  it('opens and dismisses mobile navigation drawer with Escape', async () => {
+  it('opens and dismisses mobile navigation drawer with Escape and restores focus', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole('button', { name: 'Open navigation menu' }));
+    const openBtn = screen.getByRole('button', { name: 'Open navigation menu' });
+    await user.click(openBtn);
     const drawer = screen.getByRole('dialog', { name: 'Navigation menu' });
     expect(drawer).toHaveAttribute('aria-modal', 'true');
 
+    await waitFor(() => {
+      expect(within(drawer).getByRole('button', { name: 'Close navigation menu' })).toHaveFocus();
+    });
+
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog', { name: 'Navigation menu' })).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(openBtn).toHaveFocus();
+    });
   });
 
   it('streams Demo responses and prompts FallbackConsentCard before switching models', async () => {
@@ -275,6 +284,9 @@ describe('EFER AI App integration', () => {
       expect(
         within(presetSelect).getByRole('option', { name: /Anthropic/i }),
       ).toBeDisabled();
+      expect(
+        within(presetSelect).getByRole('option', { name: /Google Gemini/i }),
+      ).toBeDisabled();
       await user.selectOptions(presetSelect, 'groq');
       expect(within(byokForm).getByLabelText('Base URL')).toHaveValue(
         'https://api.groq.com/openai/v1',
@@ -387,6 +399,43 @@ describe('EFER AI App integration', () => {
     expect(
       screen.queryByRole('button', { name: 'Clear all saved credentials' }),
     ).not.toBeInTheDocument();
+  }, 15000);
+
+  it('displays a recovery warning in Settings and preserves legacy BYOK keys if credential migration fails', async () => {
+    localStorage.setItem(
+      BYOK_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'legacy-protect',
+          presetId: 'groq',
+          displayName: 'Protected Legacy Key',
+          baseUrl: 'https://api.groq.com/openai/v1',
+          modelId: 'llama-3.3-70b-versatile',
+          apiKey: 'gsk_legacy_preserved_7777',
+          capabilities: ['chat'],
+          enabled: true,
+        },
+      ]),
+    );
+
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(function (this: Storage, key: string) {
+        if (this === sessionStorage && key === BYOK_CREDENTIALS_STORAGE_KEY) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+      });
+
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+
+      await user.click(screen.getByRole('button', { name: /Settings & Providers/i }));
+      expect(await screen.findByText(/Credential storage recovery notice/i)).toBeInTheDocument();
+      expect(localStorage.getItem(BYOK_STORAGE_KEY)).toContain('gsk_legacy_preserved_7777');
+    } finally {
+      setItemSpy.mockRestore();
+    }
   });
 
   it('filters saved BYOK providers and local models in Settings & Providers by name or capability tag', async () => {
@@ -633,19 +682,26 @@ describe('EFER AI App integration', () => {
     });
   });
 
-  it('blocks unsafe javascript: links and credentialed URLs inside Markdown preview', async () => {
+  it('blocks unsafe javascript: links, avoids duplicate h1 inside Markdown preview, and provides skip link', async () => {
     const user = userEvent.setup();
     render(<App />);
+
+    const skipLink = screen.getByRole('link', { name: 'Skip to main content' });
+    expect(skipLink).toHaveAttribute('href', '#efer-main-content');
+    expect(screen.getByRole('main')).toHaveAttribute('id', 'efer-main-content');
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
 
     const input = screen.getByPlaceholderText('Ask anything...');
     fireEvent.change(input, {
       target: {
         value:
-          '[Click XSS](javascript:alert(1)) and [Creds](https://user:pass@example.com) and [Safe](https://example.com)',
+          '# Section Title\n\n[Click XSS](javascript:alert(1)) and [Creds](https://user:pass@example.com) and [Safe](https://example.com)',
       },
     });
     await user.click(screen.getByRole('tab', { name: 'Preview' }));
 
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole('heading', { level: 3, name: 'Section Title' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Click XSS' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Creds' })).not.toBeInTheDocument();
     const safeLink = screen.getByRole('link', { name: 'Safe' });
@@ -753,6 +809,9 @@ describe('EFER AI App integration', () => {
       });
       expect(groqSparkline).toBeInTheDocument();
       expect(groqSparkline.querySelector('.recharts-wrapper')).not.toBeNull();
+      expect(
+        within(groqCard).getByText('7-day total: 1 message'),
+      ).toBeInTheDocument();
 
       const deepseekCard = within(savedList)
         .getByText('Secondary DeepSeek')
@@ -777,6 +836,49 @@ describe('EFER AI App integration', () => {
       ).toBeInTheDocument();
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+
+  it('respects prefers-reduced-motion when auto-scrolling conversation threads', async () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    const scrollIntoViewSpy = vi
+      .spyOn(Element.prototype, 'scrollIntoView')
+      .mockImplementation(() => {});
+
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+
+      const input = screen.getByPlaceholderText('Ask anything...');
+      await user.type(input, 'Check reduced motion scrolling');
+      await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+      await waitFor(() => {
+        expect(scrollIntoViewSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ behavior: 'auto' }),
+        );
+      });
+    } finally {
+      scrollIntoViewSpy.mockRestore();
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
     }
   });
 });
