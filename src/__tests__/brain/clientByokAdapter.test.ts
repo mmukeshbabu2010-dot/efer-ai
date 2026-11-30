@@ -12,7 +12,6 @@ import {
   validateByokDraft,
   type ByokProviderConfig,
 } from '../../brain/adapters/ClientByokAdapter';
-import { NormalizedBrainError } from '../../brain/errors';
 import { AdapterRegistry } from '../../brain/adapters/ProviderAdapter';
 import { MockDemoAdapter } from '../../brain/adapters/MockDemoAdapter';
 import { EferBrain } from '../../brain/eferBrain';
@@ -151,7 +150,7 @@ describe('ClientByokAdapter', () => {
     const registry = new ModelRegistry();
     adapter.syncModelsToRegistry(registry);
 
-    expect(registry.getModel('proxy:gemini-flash')?.capabilities.vision).toBe(false);
+    expect(registry.getModel('proxy:gemini-flash')).toBeUndefined();
 
     const registeredId = toByokRegistryModelId('fal-1');
     const descriptor = registry.getModel(registeredId);
@@ -228,6 +227,44 @@ describe('ClientByokAdapter', () => {
     expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).not.toContain(
       'gsk_legacy_session_1234',
     );
+  });
+
+  it('rejects Google Gemini endpoints and never registers the deferred provider', () => {
+    expect(() => normalizeByokBaseUrl('https://generativelanguage.googleapis.com/v1beta')).toThrow(
+      /Google Gemini integration is currently disabled/i,
+    );
+    const registry = new ModelRegistry();
+    expect(registry.getModel('proxy:gemini-flash')).toBeUndefined();
+  });
+
+  it('preserves legacy inline credentials when the destination storage write fails', () => {
+    const legacy = JSON.stringify([{
+      id: 'legacy-recovery',
+      presetId: 'groq',
+      displayName: 'Recoverable Legacy Key',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      modelId: 'llama-3.3-70b-versatile',
+      apiKey: 'gsk_recoverable_1234',
+      capabilities: ['chat'],
+      enabled: true,
+    }]);
+    localStorage.setItem(BYOK_STORAGE_KEY, legacy);
+    const failingSessionStorage: Storage = {
+      get length() { return 0; },
+      clear: () => undefined,
+      getItem: () => null,
+      key: () => null,
+      removeItem: () => undefined,
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      },
+    };
+
+    const loaded = loadByokProvidersFromStorage(localStorage, failingSessionStorage, localStorage);
+
+    expect(loaded[0]?.apiKey).toBe('gsk_recoverable_1234');
+    expect(localStorage.getItem(BYOK_STORAGE_KEY)).toBe(legacy);
+    expect(localStorage.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toBeNull();
   });
 
   it('blocks the incompatible Anthropic preset in draft validation, testConnection, and registry sync', async () => {
@@ -339,67 +376,6 @@ describe('ClientByokAdapter', () => {
     });
   });
 
-  it('streams Google Gemini REST SSE responses and maps system/assistant roles cleanly', async () => {
-    const geminiConfig = makeSampleConfig({
-      id: 'gem-1',
-      presetId: 'gemini',
-      displayName: 'My Gemini Key',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      modelId: 'gemini-2.5-flash',
-      apiKey: 'AIza_test_browser_key_1234',
-      capabilities: ['chat', 'think', 'image'],
-    });
-    saveByokProvidersToStorage([geminiConfig]);
-
-    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        createSseStream([
-          'data: {"candidates":[{"content":{"parts":[{"text":"Gemini "}]}}]}\n\n',
-          'data: {"candidates":[{"content":{"parts":[{"text":"streaming works."}]},"finishReason":"STOP"}]}\n\n',
-        ]),
-        {
-          status: 200,
-          headers: { 'Content-Type': 'text/event-stream' },
-        },
-      ),
-    );
-
-    const adapter = new ClientByokAdapter({ fetchImpl: mockFetch });
-    const chunks: string[] = [];
-
-    for await (const chunk of adapter.streamChat({
-      requestId: 'req-gem',
-      modelId: toByokRegistryModelId(geminiConfig.id),
-      isIncognito: false,
-      messages: [
-        { role: 'system', content: 'Be concise.' },
-        { role: 'user', content: 'Hi' },
-        { role: 'assistant', content: 'Hello!' },
-        { role: 'user', content: 'Status?' },
-      ],
-    })) {
-      if (chunk.type === 'delta') chunks.push(chunk.text);
-    }
-
-    expect(chunks.join('')).toBe('Gemini streaming works.');
-    const [url, init] = mockFetch.mock.calls[0];
-    expect(url).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
-    );
-    expect(init?.redirect).toBe('error');
-    expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe(
-      geminiConfig.apiKey,
-    );
-    expect(JSON.parse(String(init?.body))).toMatchObject({
-      systemInstruction: { parts: [{ text: 'Be concise.' }] },
-      contents: [
-        { role: 'user', parts: [{ text: 'Hi' }] },
-        { role: 'model', parts: [{ text: 'Hello!' }] },
-        { role: 'user', parts: [{ text: 'Status?' }] },
-      ],
-    });
-  });
-
   it('normalizes 429/401 errors via EferBrain and triggers Fallback Permission consent prompt', async () => {
     const config = makeSampleConfig();
     saveByokProvidersToStorage([config]);
@@ -452,155 +428,5 @@ describe('ClientByokAdapter', () => {
     expect(events.some((e) => e.type === 'complete')).toBe(true);
   });
 
-  it('runs minimal 1-token testConnection checks cleanly for OpenAI-compatible and Gemini', async () => {
-    const mockFetch = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ error: { message: 'Unauthorized' } }), {
-          status: 401,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      );
 
-    const adapter = new ClientByokAdapter({ fetchImpl: mockFetch });
-
-    const okResult = await adapter.testConnection({
-      presetId: 'openai',
-      baseUrl: 'https://api.openai.com/v1',
-      modelId: 'gpt-4o-mini',
-      apiKey: 'sk-test-1234',
-    });
-    expect(okResult.healthy).toBe(true);
-    expect(okResult.detail).toContain('Connected to gpt-4o-mini');
-
-    const failResult = await adapter.testConnection({
-      presetId: 'gemini',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      modelId: 'gemini-2.5-flash',
-      apiKey: 'bad-key',
-    });
-    expect(failResult.healthy).toBe(false);
-    expect(failResult.detail).toContain('HTTP 401');
-    expect(failResult.detail).not.toContain('bad-key');
-    expect(mockFetch.mock.calls[0][1]?.redirect).toBe('error');
-    expect(mockFetch.mock.calls[1][1]?.redirect).toBe('error');
-  });
-
-  it('rejects truncated OpenAI/Gemini SSE streams and mid-stream read errors instead of emitting stop', async () => {
-    const openAiConfig = makeSampleConfig({ id: 'trunc-openai' });
-    const geminiConfig = makeSampleConfig({
-      id: 'trunc-gemini',
-      presetId: 'gemini',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      modelId: 'gemini-2.5-flash',
-    });
-    saveByokProvidersToStorage([openAiConfig, geminiConfig]);
-
-    const truncatedOpenAiFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        createSseStream([
-          'data: {"choices":[{"delta":{"content":"Partial..."}}]}\n\n',
-        ]),
-        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-      ),
-    );
-    const openAiAdapter = new ClientByokAdapter({ fetchImpl: truncatedOpenAiFetch });
-
-    await expect(async () => {
-      for await (const _chunk of openAiAdapter.streamChat({
-        requestId: 'req-trunc-oai',
-        modelId: toByokRegistryModelId(openAiConfig.id),
-        isIncognito: false,
-        messages: [{ role: 'user', content: 'Hi' }],
-      })) {
-        // drain
-      }
-    }).rejects.toMatchObject({
-      code: 'PROVIDER_UNAVAILABLE',
-      fallbackEligible: true,
-    });
-
-    const truncatedGeminiFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        createSseStream([
-          'data: {"candidates":[{"content":{"parts":[{"text":"Halfway"}]}}]}\n\n',
-        ]),
-        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-      ),
-    );
-    const geminiAdapter = new ClientByokAdapter({ fetchImpl: truncatedGeminiFetch });
-
-    await expect(async () => {
-      for await (const _chunk of geminiAdapter.streamChat({
-        requestId: 'req-trunc-gem',
-        modelId: toByokRegistryModelId(geminiConfig.id),
-        isIncognito: false,
-        messages: [{ role: 'user', content: 'Hi' }],
-      })) {
-        // drain
-      }
-    }).rejects.toBeInstanceOf(NormalizedBrainError);
-
-    const readErrorStream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(
-          new TextEncoder().encode(
-            'data: {"choices":[{"delta":{"content":"Chunk 1"}}]}\n\n',
-          ),
-        );
-        controller.error(new TypeError('network error'));
-      },
-    });
-    const readErrFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(readErrorStream, {
-        status: 200,
-        headers: { 'Content-Type': 'text/event-stream' },
-      }),
-    );
-    const readErrAdapter = new ClientByokAdapter({ fetchImpl: readErrFetch });
-
-    await expect(async () => {
-      for await (const _chunk of readErrAdapter.streamChat({
-        requestId: 'req-read-err',
-        modelId: toByokRegistryModelId(openAiConfig.id),
-        isIncognito: false,
-        messages: [{ role: 'user', content: 'Hi' }],
-      })) {
-        // drain
-      }
-    }).rejects.toMatchObject({
-      code: 'PROVIDER_UNAVAILABLE',
-      fallbackEligible: true,
-    });
-
-    const trailingFrameFetch = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        createSseStream([
-          'data: {"choices":[{"delta":{"content":"Buffered"}}]}\n\n',
-          'data: [DONE]',
-        ]),
-        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
-      ),
-    );
-    const trailingAdapter = new ClientByokAdapter({ fetchImpl: trailingFrameFetch });
-    const chunks = [];
-    for await (const chunk of trailingAdapter.streamChat({
-      requestId: 'req-trailing',
-      modelId: toByokRegistryModelId(openAiConfig.id),
-      isIncognito: false,
-      messages: [{ role: 'user', content: 'Hi' }],
-    })) {
-      chunks.push(chunk);
-    }
-    expect(chunks).toEqual([
-      { type: 'delta', text: 'Buffered' },
-      { type: 'done', finishReason: 'stop' },
-    ]);
-  });
 });

@@ -37,7 +37,6 @@ export const BYOK_CAPABILITY_OPTIONS: Array<{
 
 export type ByokPresetId =
   | 'openai'
-  | 'gemini'
   | 'groq'
   | 'openrouter'
   | 'anthropic'
@@ -46,14 +45,12 @@ export type ByokPresetId =
   | 'fal'
   | 'custom';
 
-export type ByokProtocol = 'openai-compatible' | 'gemini';
 
 export interface ByokPresetDefinition {
   id: ByokPresetId;
   label: string;
   defaultBaseUrl: string;
   defaultModelPlaceholder: string;
-  protocol: ByokProtocol;
   supportedInBrowser: boolean;
 }
 
@@ -63,15 +60,6 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     label: 'OpenAI',
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultModelPlaceholder: 'gpt-4o-mini',
-    protocol: 'openai-compatible',
-    supportedInBrowser: true,
-  },
-  {
-    id: 'gemini',
-    label: 'Google Gemini',
-    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModelPlaceholder: 'gemini-2.5-flash',
-    protocol: 'gemini',
     supportedInBrowser: true,
   },
   {
@@ -79,7 +67,6 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     label: 'Groq',
     defaultBaseUrl: 'https://api.groq.com/openai/v1',
     defaultModelPlaceholder: 'llama-3.3-70b-versatile',
-    protocol: 'openai-compatible',
     supportedInBrowser: true,
   },
   {
@@ -87,7 +74,6 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     label: 'OpenRouter',
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
     defaultModelPlaceholder: 'openai/gpt-4o-mini',
-    protocol: 'openai-compatible',
     supportedInBrowser: true,
   },
   {
@@ -95,7 +81,6 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     label: 'Anthropic (Unsupported in browser)',
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     defaultModelPlaceholder: 'claude-3-7-sonnet-latest',
-    protocol: 'openai-compatible',
     supportedInBrowser: false,
   },
   {
@@ -103,7 +88,6 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     label: 'DeepSeek',
     defaultBaseUrl: 'https://api.deepseek.com/v1',
     defaultModelPlaceholder: 'deepseek-chat',
-    protocol: 'openai-compatible',
     supportedInBrowser: true,
   },
   {
@@ -111,7 +95,6 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     label: 'Together AI',
     defaultBaseUrl: 'https://api.together.xyz/v1',
     defaultModelPlaceholder: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
-    protocol: 'openai-compatible',
     supportedInBrowser: true,
   },
   {
@@ -119,7 +102,6 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     label: 'Fal.ai',
     defaultBaseUrl: 'https://api.fal.ai/v1',
     defaultModelPlaceholder: 'fal-ai/any-llm',
-    protocol: 'openai-compatible',
     supportedInBrowser: true,
   },
   {
@@ -127,7 +109,6 @@ export const BYOK_PRESETS: ByokPresetDefinition[] = [
     label: 'Custom / Other',
     defaultBaseUrl: '',
     defaultModelPlaceholder: 'custom-model-id',
-    protocol: 'openai-compatible',
     supportedInBrowser: true,
   },
 ];
@@ -234,6 +215,9 @@ export function normalizeByokBaseUrl(rawUrl: string): string {
     throw new Error('Base URL must not include query parameters or fragments.');
   }
   const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'generativelanguage.googleapis.com') {
+    throw new Error('Google Gemini integration is currently disabled.');
+  }
   if (
     hostname === '0.0.0.0' ||
     hostname.startsWith('169.254.') ||
@@ -268,39 +252,12 @@ export function isAnthropicBrowserUnsupported(
 export const ANTHROPIC_BROWSER_UNSUPPORTED_ERROR =
   'Direct Anthropic Messages API is not supported in browser BYOK yet. Use an OpenAI-compatible gateway with "Custom / Other".';
 
-export function detectByokProtocol(
-  presetId: ByokPresetId,
-  baseUrl: string,
-): ByokProtocol {
-  if (presetId === 'gemini') return 'gemini';
-  try {
-    const parsed = new URL(baseUrl);
-    if (parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com') {
-      return 'gemini';
-    }
-  } catch {
-    // Ignore parse errors; fallback to openai-compatible
-  }
-  return 'openai-compatible';
-}
-
 export function buildOpenAiChatCompletionsUrl(baseUrl: string): string {
   const clean = baseUrl.replace(/\/+$/, '');
   if (clean.endsWith('/chat/completions')) {
     return clean;
   }
   return `${clean}/chat/completions`;
-}
-
-export function buildGeminiEndpointUrl(
-  baseUrl: string,
-  modelId: string,
-  stream: boolean,
-): string {
-  const cleanBase = baseUrl.replace(/\/+$/, '');
-  const cleanModel = modelId.trim().replace(/^models\//i, '');
-  const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-  return `${cleanBase}/models/${encodeURIComponent(cleanModel)}:${action}`;
 }
 
 export function sanitizeCapabilityTags(
@@ -440,19 +397,44 @@ function readCredentialMap(storage: Storage | null): Record<string, string> {
   }
 }
 
+function readStorageValue(storage: Storage | null, key: string): { ok: boolean; value: string | null } {
+  if (!storage) return { ok: true, value: null };
+  try {
+    return { ok: true, value: storage.getItem(key) };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
+function restoreStorageValue(storage: Storage | null, key: string, value: string | null): void {
+  if (!storage) return;
+  try {
+    if (value === null) storage.removeItem(key);
+    else storage.setItem(key, value);
+  } catch {
+    // Best-effort rollback; the original legacy config is retained until migration verifies.
+  }
+}
+
 function writeCredentialMap(
   storage: Storage | null,
   map: Record<string, string>,
-): void {
-  if (!storage) return;
+): boolean {
+  if (!storage) return Object.keys(map).length === 0;
   try {
     if (Object.keys(map).length === 0) {
       storage.removeItem(BYOK_CREDENTIALS_STORAGE_KEY);
     } else {
       storage.setItem(BYOK_CREDENTIALS_STORAGE_KEY, JSON.stringify(map));
     }
+    const raw = storage.getItem(BYOK_CREDENTIALS_STORAGE_KEY);
+    const actual = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+    if (typeof actual !== 'object' || actual === null || Array.isArray(actual)) return false;
+    const expectedEntries = Object.entries(map);
+    return Object.keys(actual).length === expectedEntries.length &&
+      expectedEntries.every(([key, value]) => actual[key] === value);
   } catch {
-    // Ignore storage quota or private browsing write errors
+    return false;
   }
 }
 
@@ -578,19 +560,17 @@ export function saveByokProvidersToStorage(
   configStorage: Storage | null = getDefaultStorage(),
   sessionCredentialStorage: Storage | null = getDefaultSessionStorage(),
   persistentCredentialStorage: Storage | null = getDefaultStorage(),
-): void {
+): boolean {
+  if (!configStorage) return false;
+
   const sessionCreds: Record<string, string> = {};
   const persistentCreds: Record<string, string> = {};
-
   const configOnlyRecords = providers.slice(0, 50).map((provider) => {
     const cleanKey = stripControlChars(provider.apiKey).slice(0, 512);
     const remember = provider.rememberKeyOnDevice === true;
     if (cleanKey && !UNSAFE_CREDENTIAL_KEYS.has(provider.id)) {
-      if (remember) {
-        persistentCreds[provider.id] = cleanKey;
-      } else {
-        sessionCreds[provider.id] = cleanKey;
-      }
+      if (remember) persistentCreds[provider.id] = cleanKey;
+      else sessionCreds[provider.id] = cleanKey;
     }
     return {
       id: provider.id,
@@ -606,20 +586,37 @@ export function saveByokProvidersToStorage(
     };
   });
 
-  if (configStorage) {
-    try {
-      if (configOnlyRecords.length === 0) {
-        configStorage.removeItem(BYOK_STORAGE_KEY);
-      } else {
-        configStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(configOnlyRecords));
-      }
-    } catch {
-      // Ignore storage quota or private browsing write errors
-    }
+  const previousConfig = readStorageValue(configStorage, BYOK_STORAGE_KEY);
+  const previousSession = readStorageValue(sessionCredentialStorage, BYOK_CREDENTIALS_STORAGE_KEY);
+  const previousPersistent = readStorageValue(persistentCredentialStorage, BYOK_CREDENTIALS_STORAGE_KEY);
+  if (!previousConfig.ok || !previousSession.ok || !previousPersistent.ok) return false;
+
+  const rollbackCredentials = () => {
+    restoreStorageValue(sessionCredentialStorage, BYOK_CREDENTIALS_STORAGE_KEY, previousSession.value);
+    restoreStorageValue(persistentCredentialStorage, BYOK_CREDENTIALS_STORAGE_KEY, previousPersistent.value);
+  };
+
+  if (!writeCredentialMap(sessionCredentialStorage, sessionCreds)) {
+    rollbackCredentials();
+    return false;
+  }
+  if (!writeCredentialMap(persistentCredentialStorage, persistentCreds)) {
+    rollbackCredentials();
+    return false;
   }
 
-  writeCredentialMap(sessionCredentialStorage, sessionCreds);
-  writeCredentialMap(persistentCredentialStorage, persistentCreds);
+  const serializedConfig = configOnlyRecords.length > 0 ? JSON.stringify(configOnlyRecords) : null;
+  try {
+    if (serializedConfig === null) configStorage.removeItem(BYOK_STORAGE_KEY);
+    else configStorage.setItem(BYOK_STORAGE_KEY, serializedConfig);
+    const actualConfig = configStorage.getItem(BYOK_STORAGE_KEY);
+    if (actualConfig !== serializedConfig) throw new Error('BYOK config read-back verification failed.');
+    return true;
+  } catch {
+    restoreStorageValue(configStorage, BYOK_STORAGE_KEY, previousConfig.value);
+    rollbackCredentials();
+    return false;
+  }
 }
 
 export function clearByokCredentialsFromStorage(
@@ -642,35 +639,6 @@ export interface ByokConnectionTestInput {
   baseUrl: string;
   modelId: string;
   apiKey: string;
-}
-
-function extractGeminiTextFromPayload(payload: unknown): {
-  text: string;
-  finishReason: 'stop' | 'length';
-  hasFinishReason: boolean;
-} {
-  if (typeof payload !== 'object' || payload === null) {
-    return { text: '', finishReason: 'stop', hasFinishReason: false };
-  }
-  const obj = payload as {
-    candidates?: Array<{
-      finishReason?: string;
-      content?: {
-        parts?: Array<{ text?: string }>;
-      };
-    }>;
-  };
-  const firstCandidate = obj.candidates?.[0];
-  const parts = firstCandidate?.content?.parts ?? [];
-  const text = parts
-    .map((part) => (typeof part.text === 'string' ? part.text : ''))
-    .join('');
-  const hasFinishReason =
-    typeof firstCandidate?.finishReason === 'string' &&
-    firstCandidate.finishReason.length > 0;
-  const finishReason =
-    firstCandidate?.finishReason === 'MAX_TOKENS' ? 'length' : 'stop';
-  return { text, finishReason, hasFinishReason };
 }
 
 function extractOpenAiDeltaText(payload: unknown): {
@@ -701,45 +669,6 @@ function extractOpenAiDeltaText(payload: unknown): {
         ? 'stop'
         : undefined;
   return { text, finishReason };
-}
-
-function buildGeminiRequestBody(
-  messages: BrainRequest['messages'],
-  options: { maxOutputTokens?: number; temperature?: number } = {},
-) {
-  const systemParts: string[] = [];
-  const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-
-  for (const msg of messages) {
-    if (msg.role === 'system') {
-      if (msg.content.trim()) systemParts.push(msg.content);
-      continue;
-    }
-    contents.push({
-      role: msg.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: msg.content }],
-    });
-  }
-
-  if (contents.length === 0) {
-    contents.push({ role: 'user', parts: [{ text: 'Hello' }] });
-  }
-
-  const generationConfig: Record<string, number> = {};
-  if (typeof options.maxOutputTokens === 'number') {
-    generationConfig.maxOutputTokens = options.maxOutputTokens;
-  }
-  if (typeof options.temperature === 'number') {
-    generationConfig.temperature = options.temperature;
-  }
-
-  return {
-    ...(systemParts.length > 0
-      ? { systemInstruction: { parts: [{ text: systemParts.join('\n\n') }] } }
-      : {}),
-    contents,
-    ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
-  };
 }
 
 export class ClientByokAdapter implements ProviderAdapter {
@@ -887,48 +816,28 @@ export class ClientByokAdapter implements ProviderAdapter {
       };
     }
 
-    const protocol = detectByokProtocol(input.presetId, normalizedUrl);
     const timeoutController = new AbortController();
     const timeoutId = globalThis.setTimeout(() => timeoutController.abort(), 15000);
     const onCallerAbort = () => timeoutController.abort();
     callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 
     try {
-      let response: Response;
-      if (protocol === 'gemini') {
-        const url = buildGeminiEndpointUrl(normalizedUrl, cleanModel, false);
-        response = await this.fetchImpl(url, {
-          method: 'POST',
-          redirect: 'error',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': cleanKey,
-          },
-          body: JSON.stringify(
-            buildGeminiRequestBody([{ role: 'user', content: 'ping' }], {
-              maxOutputTokens: 1,
-            }),
-          ),
-          signal: timeoutController.signal,
-        });
-      } else {
-        const url = buildOpenAiChatCompletionsUrl(normalizedUrl);
-        response = await this.fetchImpl(url, {
-          method: 'POST',
-          redirect: 'error',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cleanKey}`,
-          },
-          body: JSON.stringify({
-            model: cleanModel,
-            messages: [{ role: 'user', content: 'ping' }],
-            max_tokens: 1,
-            stream: false,
-          }),
-          signal: timeoutController.signal,
-        });
-      }
+      const url = buildOpenAiChatCompletionsUrl(normalizedUrl);
+      const response = await this.fetchImpl(url, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cleanKey}`,
+        },
+        body: JSON.stringify({
+          model: cleanModel,
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 1,
+          stream: false,
+        }),
+        signal: timeoutController.signal,
+      });
 
       if (!response.ok) {
         const normalized = normalizeProviderError(
@@ -947,7 +856,7 @@ export class ClientByokAdapter implements ProviderAdapter {
       return {
         providerId: this.id,
         healthy: true,
-        detail: `Connected to ${cleanModel} via ${protocol === 'gemini' ? 'Google Gemini REST' : 'OpenAI-compatible'} endpoint.`,
+        detail: `Connected to ${cleanModel} via an OpenAI-compatible endpoint.`,
       };
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -990,12 +899,6 @@ export class ClientByokAdapter implements ProviderAdapter {
         retryable: false,
         fallbackEligible: true,
       });
-    }
-
-    const protocol = detectByokProtocol(config.presetId, config.baseUrl);
-    if (protocol === 'gemini') {
-      yield* this.streamGemini(config, request);
-      return;
     }
 
     yield* this.streamOpenAiCompatible(config, request);
@@ -1205,216 +1108,5 @@ export class ClientByokAdapter implements ProviderAdapter {
     yield { type: 'done', finishReason };
   }
 
-  private async *streamGemini(
-    config: ByokProviderConfig,
-    request: BrainRequest,
-  ): AsyncIterable<ProviderRawChunk> {
-    const endpoint = buildGeminiEndpointUrl(config.baseUrl, config.modelId, true);
 
-    let response: Response;
-    try {
-      response = await this.fetchImpl(endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': config.apiKey,
-        },
-        body: JSON.stringify(
-          buildGeminiRequestBody(request.messages, {
-            maxOutputTokens: request.maxOutputTokens,
-            temperature: request.temperature,
-          }),
-        ),
-        signal: request.signal,
-      });
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        throw err;
-      }
-      throw new NormalizedBrainError({
-        code: 'PROVIDER_UNAVAILABLE',
-        message: `Could not reach ${config.displayName} Gemini REST endpoint from the browser.`,
-        providerId: this.id,
-        modelId: request.modelId,
-        retryable: true,
-        fallbackEligible: true,
-      });
-    }
-
-    if (!response.ok) {
-      throw Object.assign(new Error(`Gemini HTTP ${response.status}`), {
-        status: response.status,
-      });
-    }
-
-    const contentType = response.headers?.get('content-type') ?? '';
-    if (!response.body || contentType.includes('application/json')) {
-      const payload = (await response.json()) as unknown;
-      const items = Array.isArray(payload) ? payload : [payload];
-      let finishReason: 'stop' | 'length' = 'stop';
-      for (const item of items) {
-        const extracted = extractGeminiTextFromPayload(item);
-        if (extracted.hasFinishReason) {
-          finishReason = extracted.finishReason;
-        }
-        if (extracted.text) {
-          yield { type: 'delta', text: extracted.text };
-        }
-      }
-      yield { type: 'done', finishReason };
-      return;
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let finishReason: 'stop' | 'length' = 'stop';
-    let sawDone = false;
-    let sawFinishReason = false;
-
-    const onAbort = () => {
-      void reader.cancel().catch(() => undefined);
-    };
-    request.signal?.addEventListener('abort', onAbort, { once: true });
-
-    const parseGeminiLine = (
-      rawLine: string,
-    ): {
-      isDone?: boolean;
-      text?: string;
-      finishReason?: 'stop' | 'length';
-      hasFinishReason?: boolean;
-    } | null => {
-      const line = rawLine.trim();
-      if (!line || line.startsWith(':') || !line.startsWith('data:')) {
-        return null;
-      }
-      const data = line.slice(5).trim();
-      if (!data) return null;
-      if (data === '[DONE]') {
-        return { isDone: true };
-      }
-      try {
-        const parsed = JSON.parse(data) as { error?: { status?: string; code?: number } };
-        if (parsed.error) {
-          throw Object.assign(
-            new Error('Gemini streaming error'),
-            { status: typeof parsed.error.code === 'number' ? parsed.error.code : 500 },
-          );
-        }
-        const extracted = extractGeminiTextFromPayload(parsed);
-        return {
-          text: extracted.text || undefined,
-          finishReason: extracted.finishReason,
-          hasFinishReason: extracted.hasFinishReason,
-        };
-      } catch (parseErr) {
-        if (parseErr instanceof NormalizedBrainError) {
-          throw parseErr;
-        }
-        if (
-          typeof parseErr === 'object' &&
-          parseErr !== null &&
-          'status' in parseErr
-        ) {
-          throw parseErr;
-        }
-        return null;
-      }
-    };
-
-    try {
-      while (true) {
-        if (request.signal?.aborted) {
-          throw new DOMException('The operation was aborted.', 'AbortError');
-        }
-        let readResult: ReadableStreamReadResult<Uint8Array>;
-        try {
-          readResult = await reader.read();
-        } catch (readErr) {
-          if (
-            request.signal?.aborted ||
-            (readErr instanceof DOMException && readErr.name === 'AbortError')
-          ) {
-            throw new DOMException('The operation was aborted.', 'AbortError');
-          }
-          throw new NormalizedBrainError({
-            code: 'PROVIDER_UNAVAILABLE',
-            message: `${config.displayName} Gemini stream was interrupted before completing.`,
-            providerId: this.id,
-            modelId: request.modelId,
-            retryable: true,
-            fallbackEligible: true,
-          });
-        }
-
-        const { done, value } = readResult;
-        if (done) {
-          buffer += decoder.decode();
-          break;
-        }
-        buffer += decoder.decode(value, { stream: true });
-
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const rawLine of lines) {
-          const item = parseGeminiLine(rawLine);
-          if (!item) continue;
-          if (item.isDone) {
-            sawDone = true;
-            yield { type: 'done', finishReason };
-            return;
-          }
-          if (item.hasFinishReason && item.finishReason) {
-            finishReason = item.finishReason;
-            sawFinishReason = true;
-          }
-          if (item.text) {
-            yield { type: 'delta', text: item.text };
-          }
-        }
-      }
-
-      if (buffer.trim().length > 0) {
-        for (const rawLine of buffer.split('\n')) {
-          const item = parseGeminiLine(rawLine);
-          if (!item) continue;
-          if (item.isDone) {
-            sawDone = true;
-            yield { type: 'done', finishReason };
-            return;
-          }
-          if (item.hasFinishReason && item.finishReason) {
-            finishReason = item.finishReason;
-            sawFinishReason = true;
-          }
-          if (item.text) {
-            yield { type: 'delta', text: item.text };
-          }
-        }
-      }
-    } finally {
-      request.signal?.removeEventListener('abort', onAbort);
-      reader.releaseLock();
-    }
-
-    if (request.signal?.aborted) {
-      throw new DOMException('The operation was aborted.', 'AbortError');
-    }
-
-    if (!sawDone && !sawFinishReason) {
-      throw new NormalizedBrainError({
-        code: 'PROVIDER_UNAVAILABLE',
-        message: `${config.displayName} Gemini stream ended unexpectedly before completion.`,
-        providerId: this.id,
-        modelId: request.modelId,
-        retryable: true,
-        fallbackEligible: true,
-      });
-    }
-
-    yield { type: 'done', finishReason };
-  }
 }

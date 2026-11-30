@@ -77,10 +77,8 @@ describe('production static & SPA server', () => {
   });
 
   it('reports /api/providers configuration booleans without leaking secret values', async () => {
-    const prevGemini = process.env.GEMINI_API_KEY;
     const prevGroq = process.env.GROQ_API_KEY;
     const prevOpenRouter = process.env.OPENROUTER_API_KEY;
-    process.env.GEMINI_API_KEY = 'AIza-secret-should-never-appear-in-response';
     delete process.env.GROQ_API_KEY;
     delete process.env.OPENROUTER_API_KEY;
 
@@ -99,14 +97,11 @@ describe('production static & SPA server', () => {
         note: string;
       };
       expect(parsed.configured).toEqual({
-        gemini: true,
         groq: false,
         openrouter: false,
       });
       expect(parsed.note).toContain('server-side');
     } finally {
-      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
-      else process.env.GEMINI_API_KEY = prevGemini;
       if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
       else process.env.GROQ_API_KEY = prevGroq;
       if (prevOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
@@ -114,89 +109,17 @@ describe('production static & SPA server', () => {
     }
   });
 
-  it('validates POST /api/chat requests, returns 503 when env key is missing, and streams upstream Gemini SSE chunks', async () => {
-    const prevGemini = process.env.GEMINI_API_KEY;
-    delete process.env.GEMINI_API_KEY;
-
-    try {
-      const badBodyRes = await fetch(`${baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ modelId: 'invalid-model', messages: [] }),
-      });
-      expect(badBodyRes.status).toBe(400);
-
-      const unconfiguredRes = await fetch(`${baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          modelId: 'proxy:gemini-flash',
-          messages: [{ role: 'user', content: 'Hello proxy' }],
-        }),
-      });
-      expect(unconfiguredRes.status).toBe(503);
-      const errBody = (await unconfiguredRes.json()) as { error: string };
-      expect(errBody.error).toContain('GEMINI_API_KEY');
-    } finally {
-      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
-      else process.env.GEMINI_API_KEY = prevGemini;
-    }
-
-    // Mocked upstream SSE server test
-    const fakeGeminiSse = [
-      'data: {"candidates":[{"content":{"parts":[{"text":"Hello "}]}}]}\n\n',
-      'data: {"candidates":[{"content":{"parts":[{"text":"from Gemini!"}]}}]}\n\n',
-    ].join('');
-
-    const mockFetch = async () =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(new TextEncoder().encode(fakeGeminiSse));
-            controller.close();
-          },
-        }),
-        {
-          status: 200,
-          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
-        },
-      );
-
-    const prevKey = process.env.GEMINI_API_KEY;
-    process.env.GEMINI_API_KEY = 'AIza-mock-server-key-not-leaked';
-    const proxyServer = createProductionServer(distDir, {
-      fetchImpl: mockFetch as typeof fetch,
+  it('rejects the deferred Gemini proxy model before contacting an upstream provider', async () => {
+    const res = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        modelId: 'proxy:gemini-flash',
+        messages: [{ role: 'user', content: 'Hello' }],
+      }),
     });
-    await new Promise<void>((resolve) => {
-      proxyServer.listen(0, '127.0.0.1', () => resolve());
-    });
-    const proxyAddr = proxyServer.address() as AddressInfo;
-
-    try {
-      const streamRes = await fetch(`http://127.0.0.1:${proxyAddr.port}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          modelId: 'proxy:gemini-flash',
-          messages: [
-            { role: 'system', content: 'Be helpful.' },
-            { role: 'user', content: 'Say hi' },
-          ],
-        }),
-      });
-
-      expect(streamRes.status).toBe(200);
-      expect(streamRes.headers.get('content-type')).toContain('text/event-stream');
-      const sseText = await streamRes.text();
-      expect(sseText).toContain('"text":"Hello "');
-      expect(sseText).toContain('"text":"from Gemini!"');
-      expect(sseText).toContain('data: [DONE]');
-      expect(sseText).not.toContain('AIza-mock-server-key-not-leaked');
-    } finally {
-      await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
-      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
-      else process.env.GEMINI_API_KEY = prevKey;
-    }
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('Unsupported or invalid model identifier');
   });
 
   it('enforces same-origin CSRF checks, JSON Content-Type, hidden dotfile blocking, and /api/chat rate limits', async () => {

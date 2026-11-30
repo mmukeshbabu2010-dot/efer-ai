@@ -287,7 +287,7 @@ function AppShell() {
           >
             <WifiOff className="w-3.5 h-3.5 text-warning shrink-0" aria-hidden="true" />
             <span>
-              You are offline. Local interface and in-memory drafting remain available; external AI
+              You are offline. Local conversation history and drafting remain available; external AI
               providers require an internet connection.
             </span>
           </div>
@@ -317,6 +317,7 @@ function AppShell() {
               }
             >
               <SettingsView
+                localPersistenceStatus={store.localPersistenceStatus}
                 availableModels={store.availableModels}
                 fallbackMode={store.fallbackMode}
                 ollamaBaseUrl={store.ollamaBaseUrl}

@@ -1,5 +1,7 @@
-import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Conversation } from '../types/workspace';
+import { prepareConversationsForLocalStorage, type WorkspacePersistence } from '../storage/IndexedDbWorkspacePersistence';
 import { useWorkspaceStore } from '../state/useWorkspaceStore';
 
 describe('useWorkspaceStore', () => {
@@ -286,4 +288,62 @@ describe('useWorkspaceStore', () => {
     });
     expect(result.current.memories).toHaveLength(0);
   });
+  it('restores saved normal conversations from local persistence', async () => {
+    const restored: Conversation = {
+      id: 'restored-thread', title: 'Restored locally', capabilityId: 'general-chat',
+      messages: [{ id: 'restored-message', role: 'user', content: 'Saved on this device', timestamp: '2026-11-30T09:00:00.000Z' }],
+      createdAt: '2026-11-30T09:00:00.000Z', updatedAt: '2026-11-30T09:00:00.000Z',
+    };
+    const persistence: WorkspacePersistence = {
+      load: vi.fn().mockResolvedValue([restored]),
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    const { result } = renderHook(() => useWorkspaceStore({ persistence }));
+    await waitFor(() => {
+      expect(result.current.conversations[0].id).toBe('restored-thread');
+      expect(result.current.localPersistenceStatus).toBe('ready');
+    });
+    expect(result.current.activeConversationId).toBe('restored-thread');
+  });
+
+  it('never writes Incognito conversation content to local persistence', async () => {
+    const savedSnapshots: Conversation[][] = [];
+    const persistence: WorkspacePersistence = {
+      load: vi.fn().mockResolvedValue(null),
+      save: vi.fn(async (items: Conversation[]) => { savedSnapshots.push(items.map((item) => ({ ...item }))); }),
+    };
+    const { result } = renderHook(() => useWorkspaceStore({ persistence }));
+    await waitFor(() => expect(result.current.localPersistenceStatus).toBe('ready'));
+    savedSnapshots.length = 0;
+    act(() => result.current.enterIncognito());
+    await act(async () => { await result.current.sendMessage('Do not persist this private message'); });
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+    expect(savedSnapshots).toHaveLength(0);
+    expect(result.current.activeConversation?.isIncognito).toBe(true);
+    expect(result.current.conversations.some((conversation) => conversation.messages.some((message) => message.content.includes('Do not persist this private message')))).toBe(false);
+  });
+
+  it('reports a local persistence error without crashing the workspace', async () => {
+    const persistence: WorkspacePersistence = {
+      load: vi.fn().mockRejectedValue(new Error('IndexedDB read failed')),
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    const { result } = renderHook(() => useWorkspaceStore({ persistence }));
+    await waitFor(() => expect(result.current.localPersistenceStatus).toBe('error'));
+    expect(result.current.conversations.length).toBeGreaterThan(0);
+  });
+
+  it('filters Incognito records and marks interrupted streams aborted before local storage', () => {
+    const normal: Conversation = {
+      id: 'normal', title: 'Normal', capabilityId: 'general-chat',
+      messages: [{ id: 'streaming', role: 'assistant', content: 'Partial answer', timestamp: '2026-11-30T09:00:00.000Z', status: 'streaming' }],
+      createdAt: '2026-11-30T09:00:00.000Z', updatedAt: '2026-11-30T09:00:00.000Z',
+    };
+    const incognito: Conversation = { ...normal, id: 'private', isIncognito: true };
+    const stored = prepareConversationsForLocalStorage([normal, incognito]);
+    expect(stored.map((item) => item.id)).toEqual(['normal']);
+    expect(stored[0].messages[0].status).toBe('aborted');
+    expect(stored[0].messages[0].content).toBe('Partial answer');
+  });
+
 });
