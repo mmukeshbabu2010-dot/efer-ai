@@ -310,7 +310,7 @@ describe('useWorkspaceStore', () => {
     const savedSnapshots: Conversation[][] = [];
     const persistence: WorkspacePersistence = {
       load: vi.fn().mockResolvedValue(null),
-      save: vi.fn(async (items) => { savedSnapshots.push(items.map((item) => ({ ...item }))); }),
+      save: vi.fn(async (items: Conversation[]) => { savedSnapshots.push(items.map((item) => ({ ...item }))); }),
     };
     const { result } = renderHook(() => useWorkspaceStore({ persistence }));
     await waitFor(() => expect(result.current.localPersistenceStatus).toBe('ready'));
