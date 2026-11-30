@@ -19,6 +19,16 @@ A privacy-first, local-first AI workspace built with React, TypeScript, Tailwind
   - **Voice Interaction**: Web Speech API microphone dictation and browser `speechSynthesis` Read Aloud playback where supported by the browser.
   - **Exports**: Client-side Markdown (`.md`) and JSON (`.json`) exports for normal conversations (blocked in Incognito).
 
+
+## Local conversation storage
+
+- Normal conversation history is stored on the current browser profile and origin in IndexedDB (`efer-ai-local-workspace`, schema version 1). It is not uploaded to an EFER server or synced to another device.
+- The local workspace snapshot is restored when the app opens and updates are written after a short debounce. Interrupted streaming messages are restored with an `aborted` status while preserving any partial response text.
+- Incognito conversations are never included in the IndexedDB snapshot. Composer drafts, temporary attachment previews, API keys, and provider credentials are also excluded from this conversation store.
+- BYOK provider metadata and credentials continue to use their separately documented browser-storage policy. Browser storage is not a secure vault; same-origin malicious scripts or browser extensions may access it.
+- If IndexedDB is blocked or unavailable, the app remains usable for the current session and Settings reports that conversations may not survive a refresh. Clearing this browser's site data can permanently remove local conversations.
+- This phase is local-only. There is no account login, cloud database, automatic upload, or cross-device synchronization in this implementation.
+
 ## Server Environment Variables
 
 To enable live external providers behind `server.js` (`/api/chat` and `/api/health`):

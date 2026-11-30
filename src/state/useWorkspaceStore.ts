@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createIndexedDbWorkspacePersistence, LocalPersistenceUnavailableError, type LocalPersistenceStatus, type WorkspacePersistence } from '../storage/IndexedDbWorkspacePersistence';
 import {
   clearByokCredentialsFromStorage,
   CLIENT_BYOK_MODEL_PREFIX,
@@ -92,13 +93,15 @@ function createIncognitoSession(): Conversation {
 
 export interface WorkspaceStoreOptions {
   brain?: EferBrain;
+  persistence?: WorkspacePersistence;
 }
 
 /**
  * Workspace store backed by EFER Brain.
  *
  * Persistence & Privacy boundary:
- * - Conversation transcripts stay in session RAM only.
+ * - Normal conversation snapshots are stored locally in IndexedDB only.
+ * - Incognito sessions, drafts, and provider credentials are never written by this adapter.
  * - Normal conversations and Incognito sessions are strictly separated in React state.
  * - Exiting Incognito aborts any active stream and wipes `incognitoConversation`
  *   from memory immediately so no chunks can leak back after exit.
@@ -114,6 +117,11 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   const [conversations, setConversations] = useState<Conversation[]>(() =>
     createInitialConversations(),
   );
+  const initialConversationsRef = useRef<Conversation[]>(conversations);
+  const persistenceRef = useRef<WorkspacePersistence | null>(null);
+  if (!persistenceRef.current) persistenceRef.current = options.persistence ?? createIndexedDbWorkspacePersistence();
+  const hasHydratedWorkspaceRef = useRef<boolean>(false);
+  const [localPersistenceStatus, setLocalPersistenceStatus] = useState<LocalPersistenceStatus>('loading');
   const [activeConversationId, setActiveConversationId] = useState<string>('thread-new-1');
   const [incognitoConversation, setIncognitoConversation] = useState<Conversation | null>(null);
   const [activeView, setActiveView] = useState<ActiveWorkspaceView>({ kind: 'chat' });
@@ -202,6 +210,48 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const persistence = persistenceRef.current;
+    if (!persistence) return undefined;
+    void persistence.load().then(async (savedConversations) => {
+      if (cancelled) return;
+      if (savedConversations && savedConversations.length > 0) {
+        const current = conversationsRef.current;
+        if (current === initialConversationsRef.current) {
+          conversationsRef.current = savedConversations;
+          setConversations(savedConversations);
+          if (activeConversationIdRef.current === 'thread-new-1') {
+            activeConversationIdRef.current = savedConversations[0].id;
+            setActiveConversationId(savedConversations[0].id);
+          }
+        } else {
+          const currentIds = new Set(current.map((item) => item.id));
+          const merged = [...current, ...savedConversations.filter((item) => !currentIds.has(item.id))];
+          conversationsRef.current = merged;
+          setConversations(merged);
+        }
+      }
+      hasHydratedWorkspaceRef.current = true;
+      if (!savedConversations || savedConversations.length === 0) {
+        try {
+          setLocalPersistenceStatus('saving');
+          await persistence.save(conversationsRef.current);
+          if (!cancelled && isMountedRef.current) setLocalPersistenceStatus('ready');
+        } catch {
+          if (!cancelled && isMountedRef.current) setLocalPersistenceStatus('error');
+        }
+      } else {
+        setLocalPersistenceStatus('ready');
+      }
+    }).catch((error: unknown) => {
+      if (cancelled) return;
+      hasHydratedWorkspaceRef.current = true;
+      setLocalPersistenceStatus(error instanceof LocalPersistenceUnavailableError ? 'unavailable' : 'error');
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
     draftAttachmentsRef.current = draftAttachments;
   }, [draftAttachments]);
 
@@ -225,6 +275,21 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
+
+  useEffect(() => {
+    if (!hasHydratedWorkspaceRef.current || isIncognito || localPersistenceStatus === 'unavailable') return undefined;
+    const persistence = persistenceRef.current;
+    if (!persistence) return undefined;
+    const timeoutId = window.setTimeout(() => {
+      setLocalPersistenceStatus('saving');
+      void persistence.save(conversations).then(() => {
+        if (isMountedRef.current) setLocalPersistenceStatus('ready');
+      }).catch(() => {
+        if (isMountedRef.current) setLocalPersistenceStatus('error');
+      });
+    }, 350);
+    return () => window.clearTimeout(timeoutId);
+  }, [conversations, isIncognito]);
 
   useEffect(() => {
     incognitoRef.current = incognitoConversation;
@@ -1604,6 +1669,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   );
 
   return {
+    localPersistenceStatus,
     theme,
     setTheme,
     toggleTheme,

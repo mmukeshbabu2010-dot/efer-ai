@@ -35,6 +35,7 @@ import type { ByokUsageMap } from '../../brain/byokUsageStore';
 import { ByokUsageSparkline } from './ByokUsageSparkline';
 import { useOptionalToast } from '../../state/ToastContext';
 import type { ServerProxyStatus } from '../../brain/adapters/ServerProxyAdapter';
+import type { LocalPersistenceStatus } from '../../storage/IndexedDbWorkspacePersistence';
 import type {
   FallbackMode,
   ModelDescriptor,
@@ -42,6 +43,7 @@ import type {
 } from '../../brain/types';
 
 interface SettingsViewProps {
+  localPersistenceStatus: LocalPersistenceStatus;
   availableModels: ModelDescriptor[];
   fallbackMode: FallbackMode;
   ollamaBaseUrl: string;
@@ -197,6 +199,7 @@ function parseProviderSearchQuery(
 }
 
 export function SettingsView({
+  localPersistenceStatus,
   availableModels,
   fallbackMode,
   ollamaBaseUrl,
@@ -722,6 +725,28 @@ export function SettingsView({
             <span>Back to Chat</span>
           </button>
         </div>
+
+        <section aria-labelledby="efer-local-storage-heading" className="flex items-start gap-3 p-4 rounded-card bg-card border border-border">
+          <HardDrive className="w-4 h-4 text-accent mt-0.5 shrink-0" aria-hidden="true" />
+          <div className="min-w-0 space-y-1">
+            <h3 id="efer-local-storage-heading" className="text-sm font-semibold text-text-primary">Local conversation storage</h3>
+            <p role="status" aria-live="polite" className="text-xs text-text-secondary leading-relaxed">
+              {localPersistenceStatus === 'loading'
+                ? 'Opening your local workspace…'
+                : localPersistenceStatus === 'saving'
+                  ? 'Saving conversation changes on this device…'
+                  : localPersistenceStatus === 'ready'
+                    ? 'Your normal conversations are saved in this browser using IndexedDB. No cloud sync is connected.'
+                    : localPersistenceStatus === 'unavailable'
+                      ? 'IndexedDB is unavailable here. Conversations remain in memory and may be lost when this page closes.'
+                      : 'A local save or restore failed. Your current session remains available, but recent changes may not survive a refresh.'}
+            </p>
+            <p className="text-[11px] text-text-tertiary">Local-only storage · Incognito chats and API keys are excluded · Browser data can be cleared from browser settings.</p>
+          </div>
+          <span className="ml-auto shrink-0 text-[10px] font-medium uppercase tracking-wide text-text-secondary">
+            {localPersistenceStatus === 'ready' ? 'On device' : localPersistenceStatus}
+          </span>
+        </section>
 
         <div className="flex items-start gap-3 p-4 rounded-card bg-card-subtle border border-border text-xs text-text-secondary leading-relaxed">
           <ShieldCheck className="w-4 h-4 text-accent mt-0.5 shrink-0" aria-hidden="true" />
