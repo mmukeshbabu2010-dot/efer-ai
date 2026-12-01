@@ -337,14 +337,15 @@ export class EferBrain {
           modelId: currentModel.id,
         });
 
-        const nextCandidate = normalized.fallbackEligible
-          ? this.models
-              .getFallbackCandidates(currentModel.id, effectiveCapability)
-              .find((candidate) => !triedModelIds.has(candidate.id)) ??
-            this.models
-              .getFallbackCandidates(currentModel.id)
-              .find((candidate) => !triedModelIds.has(candidate.id))
-          : undefined;
+        const nextCandidate =
+          normalized.fallbackEligible && fullText.length === 0
+            ? this.models
+                .getFallbackCandidates(currentModel.id, effectiveCapability)
+                .find((candidate) => !triedModelIds.has(candidate.id)) ??
+              this.models
+                .getFallbackCandidates(currentModel.id)
+                .find((candidate) => !triedModelIds.has(candidate.id))
+            : undefined;
 
         if (!nextCandidate) {
           yield makeTraceEvent(

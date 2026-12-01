@@ -166,4 +166,61 @@ describe('EferBrain orchestrator', () => {
     expect(errEvent?.type === 'error' && errEvent.error.code).toBe('ABORTED');
     expect(events.some((e) => e.type === 'complete')).toBe(false);
   });
+
+  it('does not trigger fallback and erase partial output once deltas have already streamed', async () => {
+    const adapters = new AdapterRegistry();
+    const models = new ModelRegistry();
+    adapters.register(new MockDemoAdapter({ chunkDelayMs: 0 }));
+    adapters.register({
+      id: 'partial-drop',
+      displayName: 'Partial Drop Provider',
+      isMock: false,
+      supportsModel: (id: string) => id === 'partial-drop-model',
+      async checkHealth() {
+        return { providerId: this.id, healthy: true, detail: 'ok' };
+      },
+      async *streamChat() {
+        yield { type: 'delta', text: 'Halfway answer ' };
+        throw new Error('stream dropped mid-turn');
+      },
+    });
+    models.upsertModel({
+      id: 'partial-drop-model',
+      providerId: 'partial-drop',
+      displayName: 'Partial Drop Model',
+      shortDescription: 'Emits one chunk then drops',
+      capabilities: {
+        chat: true,
+        streaming: true,
+        code: false,
+        reasoning: false,
+        vision: false,
+        localExecution: true,
+      },
+      contextWindowTokens: 4096,
+      privacyTier: 'local-device',
+      availability: 'active',
+    });
+
+    const brain = new EferBrain({
+      adapterRegistry: adapters,
+      modelRegistry: models,
+    });
+    brain.setFallbackMode('always-allow');
+
+    const events: BrainStreamEvent[] = [];
+    for await (const event of brain.streamTurn({
+      requestId: 'req-partial-no-fallback',
+      modelId: 'partial-drop-model',
+      messages: makeUserHistory('Explain partial streaming safety'),
+      isIncognito: false,
+    })) {
+      events.push(event);
+    }
+
+    expect(events.some((e) => e.type === 'fallback-pending')).toBe(false);
+    expect(events.some((e) => e.type === 'fallback-switched')).toBe(false);
+    expect(events.some((e) => e.type === 'delta' && e.text === 'Halfway answer ')).toBe(true);
+    expect(events.some((e) => e.type === 'error')).toBe(true);
+  });
 });

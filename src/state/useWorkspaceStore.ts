@@ -136,6 +136,11 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   const saveTimeoutRef = useRef<number | null>(null);
   const [localPersistenceStatus, setLocalPersistenceStatus] =
     useState<LocalPersistenceStatus>('loading');
+  const localPersistenceStatusRef = useRef<LocalPersistenceStatus>('loading');
+  const updateLocalPersistenceStatus = useCallback((next: LocalPersistenceStatus) => {
+    localPersistenceStatusRef.current = next;
+    setLocalPersistenceStatus(next);
+  }, []);
   const [activeConversationId, setActiveConversationId] = useState<string>('thread-new-1');
   const [incognitoConversation, setIncognitoConversation] = useState<Conversation | null>(null);
   const [activeView, setActiveView] = useState<ActiveWorkspaceView>({ kind: 'chat' });
@@ -276,7 +281,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
           }
           hasHydratedWorkspaceRef.current = true;
           if (isMountedRef.current) {
-            setLocalPersistenceStatus('ready');
+            updateLocalPersistenceStatus('ready');
           }
           return;
         }
@@ -284,16 +289,16 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         hasHydratedWorkspaceRef.current = true;
         try {
           if (isMountedRef.current) {
-            setLocalPersistenceStatus('saving');
+            updateLocalPersistenceStatus('saving');
           }
           await persistence.save(conversationsRef.current);
           lastSavedConversationsRef.current = conversationsRef.current;
           if (!cancelled && isMountedRef.current) {
-            setLocalPersistenceStatus('ready');
+            updateLocalPersistenceStatus('ready');
           }
         } catch {
           if (!cancelled && isMountedRef.current) {
-            setLocalPersistenceStatus('error');
+            updateLocalPersistenceStatus('error');
           }
         }
       })
@@ -301,7 +306,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         if (cancelled) return;
         hasHydratedWorkspaceRef.current = true;
         if (isMountedRef.current) {
-          setLocalPersistenceStatus(
+          updateLocalPersistenceStatus(
             error instanceof LocalPersistenceUnavailableError
               ? 'unavailable'
               : 'error',
@@ -312,7 +317,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [updateLocalPersistenceStatus]);
 
   useEffect(() => {
     draftAttachmentsRef.current = draftAttachments;
@@ -343,7 +348,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     if (
       !hasHydratedWorkspaceRef.current ||
       isIncognito ||
-      localPersistenceStatus === 'unavailable'
+      localPersistenceStatusRef.current === 'unavailable'
     ) {
       return undefined;
     }
@@ -361,19 +366,19 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         saveTimeoutRef.current = null;
       }
       if (isMountedRef.current) {
-        setLocalPersistenceStatus('saving');
+        updateLocalPersistenceStatus('saving');
       }
       void persistence
         .save(target)
         .then(() => {
           lastSavedConversationsRef.current = target;
           if (isMountedRef.current) {
-            setLocalPersistenceStatus('ready');
+            updateLocalPersistenceStatus('ready');
           }
         })
         .catch(() => {
           if (isMountedRef.current) {
-            setLocalPersistenceStatus('error');
+            updateLocalPersistenceStatus('error');
           }
         });
     };
@@ -410,7 +415,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [conversations, isIncognito, localPersistenceStatus]);
+  }, [conversations, isIncognito, updateLocalPersistenceStatus]);
 
   useEffect(() => {
     incognitoRef.current = incognitoConversation;

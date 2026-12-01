@@ -524,4 +524,49 @@ describe('useWorkspaceStore', () => {
     expect(assistantMsg?.content).toContain('First half of answer');
     expect(assistantMsg?.content).toContain('[Interrupted:');
   });
+
+  it('does not loop failed IndexedDB saves when localPersistenceStatus transitions to error', async () => {
+    let failSaves = true;
+    const saveMock = vi.fn(async () => {
+      if (failSaves) {
+        throw new Error('QuotaExceededError');
+      }
+    });
+    const persistence: WorkspacePersistence = {
+      load: vi.fn().mockResolvedValue([
+        {
+          id: 'initial-thread',
+          title: 'Initial',
+          capabilityId: 'general-chat',
+          messages: [],
+          createdAt: '2026-12-01T06:00:00.000Z',
+          updatedAt: '2026-12-01T06:00:00.000Z',
+        },
+      ]),
+      save: saveMock,
+    };
+
+    const { result } = renderHook(() => useWorkspaceStore({ persistence }));
+    await waitFor(() => expect(result.current.localPersistenceStatus).toBe('ready'));
+
+    act(() => {
+      result.current.createNewThread();
+    });
+
+    await waitFor(() => expect(result.current.localPersistenceStatus).toBe('error'));
+    expect(saveMock).toHaveBeenCalledTimes(1);
+
+    // Wait past multiple 350ms debounce intervals to ensure status transition does not trigger a loop
+    await new Promise((resolve) => window.setTimeout(resolve, 850));
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(result.current.localPersistenceStatus).toBe('error');
+
+    // Subsequent edit recovers cleanly once persistence succeeds again
+    failSaves = false;
+    act(() => {
+      result.current.createNewThread();
+    });
+    await waitFor(() => expect(result.current.localPersistenceStatus).toBe('ready'));
+    expect(saveMock).toHaveBeenCalledTimes(2);
+  });
 });

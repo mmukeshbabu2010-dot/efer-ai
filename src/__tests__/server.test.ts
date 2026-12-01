@@ -1,5 +1,6 @@
 // @vitest-environment node
 /// <reference types="node" />
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,8 +17,13 @@ describe('production static & SPA server', () => {
   let distDir: string;
   let baseUrl: string;
   let server: ReturnType<typeof createProductionServer>;
+  let prevSuiteNodeEnv: string | undefined;
 
   beforeAll(async () => {
+    prevSuiteNodeEnv = process.env.NODE_ENV;
+    if (process.env.NODE_ENV !== 'development' && process.env.NODE_ENV !== 'test') {
+      process.env.NODE_ENV = 'test';
+    }
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'efer-server-test-'));
     distDir = path.join(tempDir, 'dist');
     await fs.mkdir(path.join(distDir, 'assets'), { recursive: true });
@@ -33,6 +39,8 @@ describe('production static & SPA server', () => {
   });
 
   afterAll(async () => {
+    if (prevSuiteNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevSuiteNodeEnv;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.rm(tempDir, { recursive: true, force: true });
   });
@@ -126,14 +134,14 @@ describe('production static & SPA server', () => {
     try {
       const badBodyRes = await fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
         body: JSON.stringify({ modelId: 'invalid-model', messages: [] }),
       });
       expect(badBodyRes.status).toBe(400);
 
       const deferredGeminiRes = await fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
         body: JSON.stringify({
           modelId: 'proxy:gemini-flash',
           messages: [{ role: 'user', content: 'Hello Gemini' }],
@@ -145,7 +153,7 @@ describe('production static & SPA server', () => {
 
       const unconfiguredRes = await fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
         body: JSON.stringify({
           modelId: 'proxy:groq-llama',
           messages: [{ role: 'user', content: 'Hello proxy' }],
@@ -191,9 +199,10 @@ describe('production static & SPA server', () => {
     const proxyAddr = proxyServer.address() as AddressInfo;
 
     try {
-      const streamRes = await fetch(`http://127.0.0.1:${proxyAddr.port}/api/chat`, {
+      const proxyOrigin = `http://127.0.0.1:${proxyAddr.port}`;
+      const streamRes = await fetch(`${proxyOrigin}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: proxyOrigin },
         body: JSON.stringify({
           modelId: 'proxy:groq-llama',
           messages: [
@@ -224,7 +233,7 @@ describe('production static & SPA server', () => {
 
     const wrongTypeRes = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
+      headers: { 'Content-Type': 'text/plain', Origin: baseUrl },
       body: 'not json',
     });
     expect(wrongTypeRes.status).toBe(415);
@@ -256,7 +265,7 @@ describe('production static & SPA server', () => {
       for (let i = 0; i < 2; i += 1) {
         const res = await fetch(`${limitedUrl}/api/chat`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Origin: limitedUrl },
           body: JSON.stringify({ modelId: 'invalid', messages: [] }),
         });
         expect(res.status).toBe(400);
@@ -264,7 +273,7 @@ describe('production static & SPA server', () => {
 
       const throttledRes = await fetch(`${limitedUrl}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: limitedUrl },
         body: JSON.stringify({
           modelId: 'proxy:groq-llama',
           messages: [{ role: 'user', content: 'flood' }],
@@ -273,11 +282,12 @@ describe('production static & SPA server', () => {
       expect(throttledRes.status).toBe(429);
       expect(Number(throttledRes.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
 
-      // Spoofing X-Forwarded-For must not bypass IP rate limiting
+      // Spoofing X-Forwarded-For must not bypass IP rate limiting (and non-loopback proxy header is rejected)
       const spoofedRateRes = await fetch(`${limitedUrl}/api/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Origin: limitedUrl,
           'X-Forwarded-For': '203.0.113.99',
         },
         body: JSON.stringify({
@@ -285,7 +295,7 @@ describe('production static & SPA server', () => {
           messages: [{ role: 'user', content: 'bypass rate limit' }],
         }),
       });
-      expect(spoofedRateRes.status).toBe(429);
+      expect([403, 429]).toContain(spoofedRateRes.status);
     } finally {
       await new Promise<void>((resolve) => limitedServer.close(() => resolve()));
     }
@@ -321,7 +331,7 @@ describe('production static & SPA server', () => {
 
     const arrayBodyRes = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
       body: JSON.stringify(['not', 'an', 'object']),
     });
     expect(arrayBodyRes.status).toBe(400);
@@ -368,9 +378,10 @@ describe('production static & SPA server', () => {
     const addr = truncServer.address() as AddressInfo;
 
     try {
-      const res = await fetch(`http://127.0.0.1:${addr.port}/api/chat`, {
+      const truncOrigin = `http://127.0.0.1:${addr.port}`;
+      const res = await fetch(`${truncOrigin}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: truncOrigin },
         body: JSON.stringify({
           modelId: 'proxy:groq-llama',
           messages: [{ role: 'user', content: 'Hi' }],
@@ -486,13 +497,15 @@ describe('production static & SPA server', () => {
 
       const postGeminiChat = await fetch(`${apiUrl}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: apiUrl },
         body: JSON.stringify({
           modelId: 'proxy:gemini-flash',
           messages: [{ role: 'user', content: 'Hi' }],
         }),
       });
       expect(postGeminiChat.status).toBe(403);
+      const geminiErr = (await postGeminiChat.json()) as { error: string };
+      expect(geminiErr.error).toMatch(/disabled/i);
     } finally {
       await new Promise<void>((resolve) => apiServer.close(() => resolve()));
     }
@@ -667,10 +680,11 @@ describe('production static & SPA server', () => {
     const addr = disconnectServer.address() as AddressInfo;
 
     try {
+      const disconnectOrigin = `http://127.0.0.1:${addr.port}`;
       const clientAbort = new AbortController();
-      const response = await fetch(`http://127.0.0.1:${addr.port}/api/chat`, {
+      const response = await fetch(`${disconnectOrigin}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: disconnectOrigin },
         body: JSON.stringify({
           modelId: 'proxy:groq-llama',
           messages: [{ role: 'user', content: 'Stream and disconnect' }],
@@ -698,6 +712,362 @@ describe('production static & SPA server', () => {
       else process.env.VERCEL = prevVercel;
       if (prevToken === undefined) delete process.env.EFER_PROXY_ACCESS_TOKEN;
       else process.env.EFER_PROXY_ACCESS_TOKEN = prevToken;
+    }
+  });
+
+  it('enforces fail-closed production Node/Vercel auth, X-Efer-Access-Token, missing/spoofed origin rules, local dev loopback, and rejects unsafe production overrides', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevVercel = process.env.VERCEL;
+    const prevVercelEnv = process.env.VERCEL_ENV;
+    const prevToken = process.env.EFER_PROXY_ACCESS_TOKEN;
+    const prevAllowUnauth = process.env.ALLOW_UNAUTHENTICATED_PROXY;
+    const prevTrustProxy = process.env.TRUST_PROXY;
+    const prevGroq = process.env.GROQ_API_KEY;
+
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Hardened OK' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch;
+
+    const hardenedServer = createProductionServer(distDir, {
+      fetchImpl: mockFetch,
+    });
+    await new Promise<void>((resolve) =>
+      hardenedServer.listen(0, '127.0.0.1', () => resolve()),
+    );
+    const addr = hardenedServer.address() as AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+    const validChatBody = JSON.stringify({
+      modelId: 'proxy:groq-llama',
+      messages: [{ role: 'user', content: 'Hello hardened proxy' }],
+    });
+
+    try {
+      process.env.GROQ_API_KEY = 'gsk-hardened-test-secret';
+
+      // 1. Production Node deployment without token (even with ALLOW_UNAUTHENTICATED_PROXY=true) -> 403
+      process.env.NODE_ENV = 'production';
+      delete process.env.VERCEL;
+      delete process.env.VERCEL_ENV;
+      delete process.env.EFER_PROXY_ACCESS_TOKEN;
+      process.env.ALLOW_UNAUTHENTICATED_PROXY = 'true';
+
+      const prodProvidersUnauth = (await (
+        await fetch(`${base}/api/providers`)
+      ).json()) as { accessBlockedUnconfigured?: boolean; authRequired?: boolean };
+      expect(prodProvidersUnauth.accessBlockedUnconfigured).toBe(true);
+      expect(prodProvidersUnauth.authRequired).toBe(false);
+
+      const prodNodeBlocked = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: validChatBody,
+      });
+      expect(prodNodeBlocked.status).toBe(403);
+
+      // Health endpoints stay accessible in unconfigured production without leaking secrets
+      const prodHealth = await fetch(`${base}/api/health`);
+      expect(prodHealth.status).toBe(200);
+      const prodHealthText = await prodHealth.text();
+      expect(JSON.parse(prodHealthText)).toEqual({ status: 'ok', buildReady: true });
+      expect(prodHealthText).not.toContain('gsk-hardened-test-secret');
+
+      // 2. Production Vercel deployment without token + unsafe ALLOW_UNAUTHENTICATED_PROXY=true -> 403
+      process.env.VERCEL = '1';
+      process.env.NODE_ENV = 'development';
+      const vercelUnsafeAttempt = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+        },
+        body: validChatBody,
+      });
+      expect(vercelUnsafeAttempt.status).toBe(403);
+
+      // 3. Production deployment with EFER_PROXY_ACCESS_TOKEN configured
+      delete process.env.VERCEL;
+      process.env.NODE_ENV = 'production';
+      process.env.EFER_PROXY_ACCESS_TOKEN = 'prod-super-secret-token';
+
+      const prodProvidersAuth = (await (
+        await fetch(`${base}/api/providers`)
+      ).json()) as { accessBlockedUnconfigured?: boolean; authRequired?: boolean };
+      expect(prodProvidersAuth.accessBlockedUnconfigured).toBe(false);
+      expect(prodProvidersAuth.authRequired).toBe(true);
+
+      // 4. Missing token -> 401 (both with Origin and without Origin/Referer/Sec-Fetch-Site)
+      const missingTokenWithOrigin = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: validChatBody,
+      });
+      expect(missingTokenWithOrigin.status).toBe(401);
+
+      const missingTokenNoOrigin = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: validChatBody,
+      });
+      expect(missingTokenNoOrigin.status).toBe(401);
+
+      // 5. Incorrect token (Bearer and X-Efer-Access-Token) -> 401
+      const wrongBearer = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          Authorization: 'Bearer wrong-passcode',
+        },
+        body: validChatBody,
+      });
+      expect(wrongBearer.status).toBe(401);
+
+      const wrongAltHeader = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          'X-Efer-Access-Token': 'wrong-passcode',
+        },
+        body: validChatBody,
+      });
+      expect(wrongAltHeader.status).toBe(401);
+
+      // 6. Valid Bearer token & 7. Valid X-Efer-Access-Token -> 200
+      const okBearer = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          'Sec-Fetch-Site': 'same-origin',
+          Authorization: 'Bearer prod-super-secret-token',
+        },
+        body: validChatBody,
+      });
+      expect(okBearer.status).toBe(200);
+
+      const okAltHeader = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Efer-Access-Token': 'prod-super-secret-token',
+        },
+        body: validChatBody,
+      });
+      expect(okAltHeader.status).toBe(200);
+
+      // 8 & 9. Spoofed / cross-site / same-site / null origin rejected EVEN WITH valid token -> 403
+      const spoofedWithValidToken = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://evil-attacker.example',
+          'X-Efer-Access-Token': 'prod-super-secret-token',
+        },
+        body: validChatBody,
+      });
+      expect(spoofedWithValidToken.status).toBe(403);
+
+      const nullOriginRes = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'null',
+          Authorization: 'Bearer prod-super-secret-token',
+        },
+        body: validChatBody,
+      });
+      expect(nullOriginRes.status).toBe(403);
+
+      const sameSiteWithoutOriginRes = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Sec-Fetch-Site': 'same-site',
+          Authorization: 'Bearer prod-super-secret-token',
+        },
+        body: validChatBody,
+      });
+      expect(sameSiteWithoutOriginRes.status).toBe(403);
+
+      // 10. Local development behavior (NODE_ENV=development on loopback)
+      process.env.NODE_ENV = 'development';
+      delete process.env.EFER_PROXY_ACCESS_TOKEN;
+      delete process.env.ALLOW_UNAUTHENTICATED_PROXY;
+
+      // Missing Origin, Referer, and Sec-Fetch-Site in local development without token -> 403
+      const devMissingOrigin = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: validChatBody,
+      });
+      expect(devMissingOrigin.status).toBe(403);
+
+      // Loopback browser request with matching Origin & Sec-Fetch-Site works in local dev
+      const devLoopbackSameOrigin = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: validChatBody,
+      });
+      expect(devLoopbackSameOrigin.status).toBe(200);
+
+      // Proxied requests in local dev (x-forwarded-for or TRUST_PROXY) still require a token -> 403
+      const devProxiedBlocked = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          'X-Forwarded-For': '203.0.113.42',
+        },
+        body: validChatBody,
+      });
+      expect(devProxiedBlocked.status).toBe(403);
+
+      // Local dev with token configured still enforces token
+      process.env.EFER_PROXY_ACCESS_TOKEN = 'dev-token';
+      const devTokenMissing = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: validChatBody,
+      });
+      expect(devTokenMissing.status).toBe(401);
+      const devTokenValid = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: base,
+          'X-Efer-Access-Token': 'dev-token',
+        },
+        body: validChatBody,
+      });
+      expect(devTokenValid.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => hardenedServer.close(() => resolve()));
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercelEnv;
+      if (prevToken === undefined) delete process.env.EFER_PROXY_ACCESS_TOKEN;
+      else process.env.EFER_PROXY_ACCESS_TOKEN = prevToken;
+      if (prevAllowUnauth === undefined) delete process.env.ALLOW_UNAUTHENTICATED_PROXY;
+      else process.env.ALLOW_UNAUTHENTICATED_PROXY = prevAllowUnauth;
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrustProxy;
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+    }
+  });
+
+  it('fails closed in an isolated node server.js process when NODE_ENV is unset (ordinary npm start)', async () => {
+    const startSubprocess = async (extraEnv: Record<string, string>) => {
+      const port = 34000 + Math.floor(Math.random() * 10000);
+      const cleanEnv: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (
+          v !== undefined &&
+          !['NODE_ENV', 'VITEST', 'VERCEL', 'VERCEL_ENV', 'EFER_PROXY_ACCESS_TOKEN', 'ALLOW_UNAUTHENTICATED_PROXY'].includes(k)
+        ) {
+          cleanEnv[k] = v;
+        }
+      }
+      const child = spawn(process.execPath, ['server.js'], {
+        cwd: process.cwd(),
+        env: { ...cleanEnv, PORT: String(port), ...extraEnv },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const base = `http://127.0.0.1:${port}`;
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        try {
+          const res = await fetch(`${base}/api/health`);
+          if (res.status === 200) {
+            return { child, base };
+          }
+        } catch {
+          // wait for server startup
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      child.kill('SIGTERM');
+      throw new Error('Isolated server.js process failed to become healthy');
+    };
+
+    // 1. Default npm start (NODE_ENV unset, ALLOW_UNAUTHENTICATED_PROXY=true, no token) -> fails closed (403)
+    const unauthProc = await startSubprocess({
+      GROQ_API_KEY: 'gsk-subproc-secret',
+      ALLOW_UNAUTHENTICATED_PROXY: 'true',
+    });
+    try {
+      const healthRes = await fetch(`${unauthProc.base}/api/health`);
+      expect(healthRes.status).toBe(200);
+
+      const providersRes = (await (
+        await fetch(`${unauthProc.base}/api/providers`)
+      ).json()) as { accessBlockedUnconfigured?: boolean };
+      expect(providersRes.accessBlockedUnconfigured).toBe(true);
+
+      const chatRes = await fetch(`${unauthProc.base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: unauthProc.base,
+        },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+      expect(chatRes.status).toBe(403);
+    } finally {
+      unauthProc.child.kill('SIGTERM');
+    }
+
+    // 2. Default npm start with EFER_PROXY_ACCESS_TOKEN set -> enforces token (401 without, reaches upstream with valid token)
+    const authProc = await startSubprocess({
+      EFER_PROXY_ACCESS_TOKEN: 'subproc-passcode-123',
+    });
+    try {
+      const missingRes = await fetch(`${authProc.base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: authProc.base,
+        },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+      expect(missingRes.status).toBe(401);
+
+      // Valid X-Efer-Access-Token passes authentication and reaches server config check (503 because GROQ_API_KEY is unset)
+      const authedRes = await fetch(`${authProc.base}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Efer-Access-Token': 'subproc-passcode-123',
+        },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+      expect(authedRes.status).toBe(503);
+    } finally {
+      authProc.child.kill('SIGTERM');
     }
   });
 });

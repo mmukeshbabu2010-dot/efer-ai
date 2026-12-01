@@ -8,6 +8,7 @@ import type { ProviderAdapter } from './ProviderAdapter';
 
 export const PROXY_ACCESS_TOKEN_STORAGE_KEY = 'efer-proxy-access-token-v1';
 const PROXY_PROBE_TIMEOUT_MS = 10_000;
+const MAX_PROXY_SSE_BUFFER_CHARS = 1_048_576;
 
 function getDefaultSessionStorage(): Storage | null {
   try {
@@ -311,6 +312,17 @@ export class ServerProxyAdapter implements ProviderAdapter {
             break;
           }
           buffer += decoder.decode(value, { stream: true });
+          if (buffer.length > MAX_PROXY_SSE_BUFFER_CHARS) {
+            await reader.cancel().catch(() => undefined);
+            throw new NormalizedBrainError({
+              code: 'PROVIDER_UNAVAILABLE',
+              message: 'Backend /api/chat proxy stream exceeded maximum SSE line buffer limit.',
+              providerId: this.id,
+              modelId: request.modelId,
+              retryable: false,
+              fallbackEligible: true,
+            });
+          }
           const lines = buffer.split('\n');
           buffer = lines.pop() ?? '';
           for (const rawLine of lines) {

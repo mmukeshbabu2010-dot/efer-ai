@@ -27,11 +27,11 @@ To enable live external providers behind `server.js` or Vercel `/api/*` (`/api/c
 ```bash
 GROQ_API_KEY=
 OPENROUTER_API_KEY=
-EFER_PROXY_ACCESS_TOKEN=        # Optional shared Bearer passcode; required on Vercel (VERCEL=1) unless ALLOW_UNAUTHENTICATED_PROXY=true
+EFER_PROXY_ACCESS_TOKEN=        # Required shared Bearer / X-Efer-Access-Token passcode in all production deployments (Node.js & Vercel)
 ALLOW_UNAUTHENTICATED_PROXY=false
 ```
 
-Keys are read exclusively on the server and are never exposed to client code or browser storage. When `EFER_PROXY_ACCESS_TOKEN` is set, `/api/chat` enforces constant-time Bearer token validation (entered optionally per tab in Settings and stored in `sessionStorage` only). On public Vercel deployments (`VERCEL=1`), `/api/chat` fails closed with `403` unless `EFER_PROXY_ACCESS_TOKEN` is set or `ALLOW_UNAUTHENTICATED_PROXY=true` is explicitly enabled for temporary demo testing. When an env key is absent, `/api/chat` returns an explicit `503` error rather than simulating live provider responses. Gemini proxy and browser BYOK remain disabled until age eligibility and terms review are completed.
+Keys are read exclusively on the server and are never exposed to client code or browser storage. In all production deployments (`npm start`, `NODE_ENV=production`, or Vercel `VERCEL=1`), `/api/chat` fails closed with `403` unless `EFER_PROXY_ACCESS_TOKEN` is configured (`ALLOW_UNAUTHENTICATED_PROXY` has no effect in production). When `EFER_PROXY_ACCESS_TOKEN` is set, `/api/chat` enforces constant-time verification via `Authorization: Bearer` or `X-Efer-Access-Token` (entered optionally per tab in Settings and stored in `sessionStorage` only). In explicit local development (`NODE_ENV=development` on loopback with same-origin headers), local loopback testing works without weakening production enforcement. When an upstream provider key is absent, `/api/chat` returns an explicit `503` error rather than simulating live provider responses. Gemini proxy and browser BYOK remain disabled until age eligibility and terms review are completed.
 
 ## Scripts (npm / package-lock.json)
 

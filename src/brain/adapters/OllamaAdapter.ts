@@ -12,6 +12,7 @@ export interface OllamaAdapterOptions {
 }
 
 const OLLAMA_HEALTH_TIMEOUT_MS = 10_000;
+const MAX_OLLAMA_STREAM_BUFFER_CHARS = 1_048_576;
 
 function stripOllamaControlChars(value: string): string {
   return value.replace(/[\u0000-\u001f\u007f]/g, '').trim();
@@ -261,6 +262,17 @@ export class OllamaAdapter implements ProviderAdapter {
           break;
         }
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_OLLAMA_STREAM_BUFFER_CHARS) {
+          await reader.cancel().catch(() => undefined);
+          throw new NormalizedBrainError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: 'Local Ollama stream exceeded maximum line buffer limit.',
+            providerId: this.id,
+            modelId: request.modelId,
+            retryable: false,
+            fallbackEligible: true,
+          });
+        }
 
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';

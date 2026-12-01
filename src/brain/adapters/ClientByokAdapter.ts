@@ -13,6 +13,7 @@ export const BYOK_STORAGE_KEY = 'efer-byok-providers-v1';
 export const BYOK_CREDENTIALS_STORAGE_KEY = 'efer-byok-credentials-v1';
 export const CLIENT_BYOK_PROVIDER_ID = 'client-byok';
 export const CLIENT_BYOK_MODEL_PREFIX = 'byok:';
+const MAX_BYOK_SSE_BUFFER_CHARS = 1_048_576;
 
 export type ByokCapabilityTag =
   | 'chat'
@@ -277,7 +278,7 @@ export function isAnthropicBrowserUnsupported(
   if (presetId === 'anthropic') return true;
   try {
     const parsed = new URL(baseUrl);
-    return parsed.hostname.toLowerCase() === 'api.anthropic.com';
+    return stripHostBracketsAndDots(parsed.hostname) === 'api.anthropic.com';
   } catch {
     return false;
   }
@@ -290,7 +291,10 @@ export function isGeminiBrowserDeferred(
   if (presetId === 'gemini') return true;
   try {
     const parsed = new URL(baseUrl);
-    return parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com';
+    return (
+      stripHostBracketsAndDots(parsed.hostname) ===
+      'generativelanguage.googleapis.com'
+    );
   } catch {
     return false;
   }
@@ -322,7 +326,10 @@ export function detectByokProtocol(
   if (presetId === 'gemini') return 'gemini';
   try {
     const parsed = new URL(baseUrl);
-    if (parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com') {
+    if (
+      stripHostBracketsAndDots(parsed.hostname) ===
+      'generativelanguage.googleapis.com'
+    ) {
       return 'gemini';
     }
   } catch {
@@ -1393,6 +1400,17 @@ export class ClientByokAdapter implements ProviderAdapter {
           break;
         }
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_BYOK_SSE_BUFFER_CHARS) {
+          await reader.cancel().catch(() => undefined);
+          throw new NormalizedBrainError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: `${config.displayName} stream exceeded maximum SSE line buffer limit.`,
+            providerId: this.id,
+            modelId: request.modelId,
+            retryable: false,
+            fallbackEligible: true,
+          });
+        }
 
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
@@ -1606,6 +1624,17 @@ export class ClientByokAdapter implements ProviderAdapter {
           break;
         }
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_BYOK_SSE_BUFFER_CHARS) {
+          await reader.cancel().catch(() => undefined);
+          throw new NormalizedBrainError({
+            code: 'PROVIDER_UNAVAILABLE',
+            message: `${config.displayName} Gemini stream exceeded maximum SSE line buffer limit.`,
+            providerId: this.id,
+            modelId: request.modelId,
+            retryable: false,
+            fallbackEligible: true,
+          });
+        }
 
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';

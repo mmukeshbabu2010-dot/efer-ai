@@ -722,5 +722,49 @@ describe('ClientByokAdapter', () => {
       { type: 'delta', text: 'Buffered' },
       { type: 'done', finishReason: 'stop' },
     ]);
+
+    expect(
+      validateByokDraft({
+        presetId: 'custom',
+        displayName: 'Trailing Dot Gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com./v1beta',
+        modelId: 'gemini-2.5-flash',
+        apiKey: 'AIza-example-key',
+        capabilities: ['chat'],
+      }),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      validateByokDraft({
+        presetId: 'custom',
+        displayName: 'Trailing Dot Anthropic',
+        baseUrl: 'https://api.anthropic.com./v1',
+        modelId: 'claude-3-7-sonnet-latest',
+        apiKey: 'sk-ant-example-key',
+        capabilities: ['chat'],
+      }),
+    ).toMatchObject({ ok: false });
+
+    const oversizedChunk = 'data: ' + 'x'.repeat(1_100_000);
+    const oversizedFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(createSseStream([oversizedChunk]), {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    );
+    const boundedAdapter = new ClientByokAdapter({ fetchImpl: oversizedFetch });
+    await expect(async () => {
+      for await (const _chunk of boundedAdapter.streamChat({
+        requestId: 'req-oversized-sse',
+        modelId: toByokRegistryModelId(openAiConfig.id),
+        isIncognito: false,
+        messages: [{ role: 'user', content: 'Hi' }],
+      })) {
+        // drain
+      }
+    }).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: expect.stringMatching(/buffer limit/i),
+    });
   });
 });

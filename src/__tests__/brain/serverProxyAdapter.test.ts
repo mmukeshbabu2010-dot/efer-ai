@@ -227,4 +227,36 @@ describe('ServerProxyAdapter', () => {
       maxOutputTokens: 512,
     });
   });
+
+  it('rejects oversized unterminated SSE stream chunks exceeding the buffer limit', async () => {
+    const encoder = new TextEncoder();
+    const oversizedStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${'x'.repeat(1_100_000)}`));
+        controller.close();
+      },
+    });
+    const oversizedFetch = vi.fn(
+      async () =>
+        new Response(oversizedStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+    ) as unknown as typeof fetch;
+
+    const adapter = new ServerProxyAdapter({ fetchImpl: oversizedFetch });
+    await expect(async () => {
+      for await (const _chunk of adapter.streamChat({
+        requestId: 'req-proxy-oversized',
+        modelId: 'proxy:groq-llama',
+        messages: [{ role: 'user', content: 'Hello' }],
+        isIncognito: false,
+      })) {
+        // drain
+      }
+    }).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: expect.stringMatching(/buffer limit/i),
+    });
+  });
 });

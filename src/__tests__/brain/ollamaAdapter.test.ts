@@ -214,4 +214,33 @@ describe('OllamaAdapter', () => {
       { type: 'done', finishReason: 'stop' },
     ]);
   });
+
+  it('rejects oversized unterminated NDJSON stream chunks exceeding the buffer limit', async () => {
+    const encoder = new TextEncoder();
+    const oversizedChunk = encoder.encode(`{"message":{"content":"${'x'.repeat(1_100_000)}"}`);
+    const oversizedStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(oversizedChunk);
+        controller.close();
+      },
+    });
+    const oversizedFetch = vi.fn(
+      async () => new Response(oversizedStream, { status: 200 }),
+    ) as unknown as typeof fetch;
+
+    const adapter = new OllamaAdapter({ fetchImpl: oversizedFetch });
+    await expect(async () => {
+      for await (const _chunk of adapter.streamChat({
+        requestId: 'req-ollama-oversized',
+        modelId: 'ollama:llama3.2',
+        messages: [{ role: 'user', content: 'Hi' }],
+        isIncognito: false,
+      })) {
+        // drain
+      }
+    }).rejects.toMatchObject({
+      code: 'PROVIDER_UNAVAILABLE',
+      message: expect.stringMatching(/buffer limit/i),
+    });
+  });
 });

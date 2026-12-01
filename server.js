@@ -134,46 +134,69 @@ function resolveExpectedHost(req) {
   return rawHost.split(',')[0].trim().toLowerCase();
 }
 
-function isAllowedSameOrigin(req) {
-  const fetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
-  if (fetchSite === 'cross-site') {
-    return false;
+function evaluateOriginSecurity(req) {
+  const rawFetchSite = req.headers['sec-fetch-site'];
+  if (rawFetchSite !== undefined && typeof rawFetchSite !== 'string') {
+    return { valid: false, hasOriginProof: false };
   }
-
+  const fetchSite = typeof rawFetchSite === 'string' ? rawFetchSite.trim().toLowerCase() : '';
   const expectedHost = resolveExpectedHost(req);
   const originHeader = req.headers.origin;
-  if (originHeader) {
+  const refererHeader = req.headers.referer;
+
+  if (fetchSite) {
+    if (fetchSite === 'cross-site' || fetchSite === 'none') {
+      return { valid: false, hasOriginProof: false };
+    }
+    if (fetchSite === 'same-site' && originHeader === undefined) {
+      return { valid: false, hasOriginProof: false };
+    }
+    if (fetchSite !== 'same-origin' && fetchSite !== 'same-site') {
+      return { valid: false, hasOriginProof: false };
+    }
+  }
+
+  let hasOriginProof = fetchSite === 'same-origin';
+
+  if (originHeader !== undefined) {
+    if (typeof originHeader !== 'string') {
+      return { valid: false, hasOriginProof: false };
+    }
     try {
       const originUrl = new URL(originHeader);
-      if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
-        return false;
+      if (
+        (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') ||
+        !expectedHost ||
+        originUrl.host.toLowerCase() !== expectedHost
+      ) {
+        return { valid: false, hasOriginProof: false };
       }
-      if (!expectedHost) {
-        return false;
-      }
-      return originUrl.host.toLowerCase() === expectedHost;
+      hasOriginProof = true;
     } catch {
-      return false;
+      return { valid: false, hasOriginProof: false };
     }
   }
 
-  const refererHeader = req.headers.referer;
-  if (refererHeader) {
+  if (refererHeader !== undefined) {
+    if (typeof refererHeader !== 'string') {
+      return { valid: false, hasOriginProof: false };
+    }
     try {
       const refererUrl = new URL(refererHeader);
-      if (refererUrl.protocol !== 'http:' && refererUrl.protocol !== 'https:') {
-        return false;
+      if (
+        (refererUrl.protocol !== 'http:' && refererUrl.protocol !== 'https:') ||
+        !expectedHost ||
+        refererUrl.host.toLowerCase() !== expectedHost
+      ) {
+        return { valid: false, hasOriginProof: false };
       }
-      if (!expectedHost) {
-        return false;
-      }
-      return refererUrl.host.toLowerCase() === expectedHost;
+      hasOriginProof = true;
     } catch {
-      return false;
+      return { valid: false, hasOriginProof: false };
     }
   }
 
-  return true;
+  return { valid: true, hasOriginProof };
 }
 
 function getConfiguredProxyToken() {
@@ -182,12 +205,71 @@ function getConfiguredProxyToken() {
     : '';
 }
 
-function isPublicProxyUnconfiguredBlocked() {
+function isProductionDeployment() {
+  if (process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV)) {
+    return true;
+  }
+  const nodeEnv = String(process.env.NODE_ENV ?? '').trim().toLowerCase();
+  return nodeEnv !== 'development' && nodeEnv !== 'test';
+}
+
+function isLoopbackSocketAddress(rawAddress) {
+  if (typeof rawAddress !== 'string') return false;
+  const normalized = rawAddress.trim().toLowerCase();
   return (
-    process.env.VERCEL === '1' &&
-    !getConfiguredProxyToken() &&
-    process.env.ALLOW_UNAUTHENTICATED_PROXY !== 'true'
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '::ffff:127.0.0.1'
   );
+}
+
+function isLoopbackHostHeader(rawHost) {
+  if (typeof rawHost !== 'string' || !rawHost.trim()) return false;
+  const firstHost = rawHost.split(',')[0].trim();
+  try {
+    const parsed = new URL(`http://${firstHost}`);
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function hasReverseProxyHeaders(req) {
+  const headers = req?.headers ?? {};
+  return Boolean(
+    headers['x-forwarded-for'] ||
+      headers['x-forwarded-host'] ||
+      headers['x-real-ip'] ||
+      headers.forwarded,
+  );
+}
+
+function isLoopbackRequest(req) {
+  if (
+    process.env.TRUST_PROXY === 'true' ||
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.VERCEL_ENV)
+  ) {
+    return false;
+  }
+  if (hasReverseProxyHeaders(req)) {
+    return false;
+  }
+  return (
+    isLoopbackSocketAddress(req?.socket?.remoteAddress) &&
+    isLoopbackHostHeader(req?.headers?.host)
+  );
+}
+
+function isPublicProxyUnconfiguredBlocked(req) {
+  if (getConfiguredProxyToken()) {
+    return false;
+  }
+  if (isProductionDeployment()) {
+    return true;
+  }
+  return !isLoopbackRequest(req);
 }
 
 function extractProxyAccessToken(req) {
@@ -615,8 +697,8 @@ export function handleApiProviders(req, res) {
       openrouter: Boolean(process.env.OPENROUTER_API_KEY),
     },
     authRequired: Boolean(configuredToken),
-    accessBlockedUnconfigured: isPublicProxyUnconfiguredBlocked(),
-    note: 'API keys remain strictly server-side. Gemini is deferred pending eligibility review.',
+    accessBlockedUnconfigured: isPublicProxyUnconfiguredBlocked(req),
+    note: 'API keys remain strictly server-side. Production deployments require EFER_PROXY_ACCESS_TOKEN. Gemini is deferred pending eligibility review.',
   });
   res.writeHead(
     200,
@@ -629,17 +711,18 @@ export function handleApiProviders(req, res) {
 }
 
 export async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
-  if (!isAllowedSameOrigin(req)) {
+  const originCheck = evaluateOriginSecurity(req);
+  if (!originCheck.valid) {
     sendJsonError(req, res, 403, 'Cross-origin API requests are not permitted.');
     return;
   }
 
-  if (isPublicProxyUnconfiguredBlocked()) {
+  if (isPublicProxyUnconfiguredBlocked(req)) {
     sendJsonError(
       req,
       res,
       403,
-      'Server proxy is disabled on public deployments until EFER_PROXY_ACCESS_TOKEN is configured (or ALLOW_UNAUTHENTICATED_PROXY=true for testing).',
+      'Server proxy is disabled until EFER_PROXY_ACCESS_TOKEN is configured.',
     );
     return;
   }
@@ -652,6 +735,16 @@ export async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
       401,
       'Server proxy access passcode is required or invalid.',
       { 'WWW-Authenticate': 'Bearer' },
+    );
+    return;
+  }
+
+  if (!originCheck.hasOriginProof && !configuredToken) {
+    sendJsonError(
+      req,
+      res,
+      403,
+      'Same-origin request headers are required when no proxy access token is configured.',
     );
     return;
   }
