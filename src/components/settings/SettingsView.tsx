@@ -35,6 +35,7 @@ import type { ByokUsageMap } from '../../brain/byokUsageStore';
 import { ByokUsageSparkline } from './ByokUsageSparkline';
 import { useOptionalToast } from '../../state/ToastContext';
 import type { ServerProxyStatus } from '../../brain/adapters/ServerProxyAdapter';
+import type { LocalPersistenceStatus } from '../../storage/IndexedDbWorkspacePersistence';
 import type {
   FallbackMode,
   ModelDescriptor,
@@ -51,6 +52,9 @@ interface SettingsViewProps {
   isCheckingOllama: boolean;
   serverProxyStatus: ServerProxyStatus | null;
   isCheckingProxy: boolean;
+  proxyAccessToken?: string;
+  onUpdateProxyAccessToken?: (token: string) => void;
+  localPersistenceStatus?: LocalPersistenceStatus;
   byokProviders?: ByokProviderConfig[];
   byokMigrationWarning?: string | null;
   onDismissByokMigrationWarning?: () => void;
@@ -208,6 +212,9 @@ export function SettingsView({
   isCheckingOllama,
   serverProxyStatus,
   isCheckingProxy,
+  proxyAccessToken = '',
+  onUpdateProxyAccessToken,
+  localPersistenceStatus = 'ready',
   byokProviders = [],
   byokMigrationWarning = null,
   onDismissByokMigrationWarning,
@@ -232,6 +239,8 @@ export function SettingsView({
   const [draftOllamaUrl, setDraftOllamaUrl] = useState(ollamaBaseUrl);
   const [draftOllamaModel, setDraftOllamaModel] = useState(ollamaModelName);
   const [ollamaSavedNotice, setOllamaSavedNotice] = useState<string | null>(null);
+  const [draftProxyToken, setDraftProxyToken] = useState(proxyAccessToken);
+  const [showProxyToken, setShowProxyToken] = useState(false);
 
   const defaultPreset = BYOK_PRESETS[0];
   const [isByokFormOpen, setIsByokFormOpen] = useState(false);
@@ -262,6 +271,10 @@ export function SettingsView({
     setDraftOllamaUrl(ollamaBaseUrl);
     setDraftOllamaModel(ollamaModelName);
   }, [ollamaBaseUrl, ollamaModelName]);
+
+  useEffect(() => {
+    setDraftProxyToken(proxyAccessToken);
+  }, [proxyAccessToken]);
 
   const demoEnabled = isProviderActive(availableModels, 'mock-demo');
   const ollamaEnabled = isProviderActive(availableModels, 'local-ollama');
@@ -730,6 +743,39 @@ export function SettingsView({
             <span>Back to Chat</span>
           </button>
         </div>
+
+        <section
+          aria-labelledby="efer-local-storage-heading"
+          className="flex items-start gap-3 p-4 rounded-card bg-card-subtle border border-border text-xs text-text-secondary leading-relaxed"
+        >
+          <HardDrive className="w-4 h-4 text-accent mt-0.5 shrink-0" aria-hidden="true" />
+          <div className="space-y-1 min-w-0">
+            <p
+              id="efer-local-storage-heading"
+              className="font-semibold text-text-primary"
+            >
+              Local conversation storage
+            </p>
+            <p>
+              {localPersistenceStatus === 'loading'
+                ? 'Loading saved local conversations from browser IndexedDB…'
+                : localPersistenceStatus === 'saving'
+                  ? 'Saving normal conversations locally in browser IndexedDB…'
+                  : localPersistenceStatus === 'ready'
+                    ? 'Normal conversations are saved on this device in browser IndexedDB.'
+                    : localPersistenceStatus === 'unavailable'
+                      ? 'IndexedDB is unavailable here. Conversations remain in memory and may be lost when this page closes.'
+                      : 'A local save or restore failed. Your current session remains available, but recent changes may not survive a refresh.'}
+            </p>
+            <p className="text-[11px] text-text-secondary">
+              Local-only and not encrypted by EFER AI · Incognito chats and API keys are excluded ·
+              Browser data can be cleared from browser settings.
+            </p>
+          </div>
+          <span className="ml-auto shrink-0 text-[10px] font-mono font-medium uppercase tracking-wide text-text-secondary">
+            {localPersistenceStatus === 'ready' ? 'On device' : localPersistenceStatus}
+          </span>
+        </section>
 
         <div className="flex items-start gap-3 p-4 rounded-card bg-card-subtle border border-border text-xs text-text-secondary leading-relaxed">
           <ShieldCheck className="w-4 h-4 text-accent mt-0.5 shrink-0" aria-hidden="true" />
@@ -1849,14 +1895,74 @@ export function SettingsView({
               )}
             </div>
 
+            {onUpdateProxyAccessToken && (
+              <div className="pt-1 space-y-1.5">
+                <label
+                  htmlFor="efer-proxy-passcode"
+                  className="block text-xs font-medium text-text-secondary"
+                >
+                  Server Proxy Access Passcode (optional, session-only)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex-1 min-w-[200px] flex items-center h-9 rounded-[10px] bg-bg border border-border focus-within:border-accent overflow-hidden">
+                    <input
+                      id="efer-proxy-passcode"
+                      type={showProxyToken ? 'text' : 'password'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={draftProxyToken}
+                      onChange={(event) => setDraftProxyToken(event.target.value)}
+                      placeholder="Matches EFER_PROXY_ACCESS_TOKEN if configured"
+                      className="flex-1 min-w-0 h-full px-3 bg-transparent text-xs font-mono text-text-primary placeholder:text-placeholder focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowProxyToken((prev) => !prev)}
+                      aria-label={showProxyToken ? 'Hide proxy passcode' : 'Show proxy passcode'}
+                      className="inline-flex items-center justify-center w-9 h-full text-text-secondary hover:text-text-primary transition-colors focus-visible:outline-2 focus-visible:outline-accent shrink-0"
+                    >
+                      {showProxyToken ? (
+                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateProxyAccessToken(draftProxyToken);
+                      toast?.showToast({
+                        title: 'Settings saved',
+                        message: draftProxyToken.trim()
+                          ? 'Saved server proxy passcode in sessionStorage for this tab.'
+                          : 'Cleared server proxy passcode from sessionStorage.',
+                        variant: 'success',
+                        dedupeKey: 'proxy-passcode',
+                      });
+                    }}
+                    className="inline-flex items-center h-9 px-3 rounded-[10px] border border-border bg-card-subtle hover:border-accent text-xs font-medium text-text-primary transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    Save Passcode
+                  </button>
+                </div>
+                <p className="text-[11px] text-text-secondary">
+                  Stored in <code className="font-mono text-text-primary">sessionStorage</code> only
+                  and cleared automatically when the tab closes or when all credentials are cleared.
+                </p>
+              </div>
+            )}
+
             {serverProxyStatus && (
               <div role="status" className="space-y-1.5 text-xs">
                 <div
                   className={`flex items-start gap-2 ${
-                    serverProxyStatus.reachable ? 'text-text-primary' : 'text-text-secondary'
+                    serverProxyStatus.reachable && !serverProxyStatus.accessBlockedUnconfigured
+                      ? 'text-text-primary'
+                      : 'text-text-secondary'
                   }`}
                 >
-                  {serverProxyStatus.reachable ? (
+                  {serverProxyStatus.reachable && !serverProxyStatus.accessBlockedUnconfigured ? (
                     <CheckCircle2
                       className="w-4 h-4 text-success mt-0.5 shrink-0"
                       aria-hidden="true"
@@ -1878,6 +1984,7 @@ export function SettingsView({
                     OpenRouter:{' '}
                     {serverProxyStatus.configured.openrouter ? 'Configured' : 'Not set'}
                   </span>
+                  {serverProxyStatus.authRequired && <span>Auth: Passcode required</span>}
                 </div>
               </div>
             )}

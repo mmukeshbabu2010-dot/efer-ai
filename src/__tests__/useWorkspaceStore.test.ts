@@ -1,6 +1,17 @@
-import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EferBrain } from '../brain/eferBrain';
+import { AdapterRegistry } from '../brain/adapters/ProviderAdapter';
+import { ModelRegistry } from '../brain/modelRegistry';
+import { FallbackCoordinator } from '../brain/fallbackPolicy';
 import { useWorkspaceStore } from '../state/useWorkspaceStore';
+import {
+  createIndexedDbWorkspacePersistence,
+  LocalPersistenceUnavailableError,
+  prepareConversationsForLocalStorage,
+  type WorkspacePersistence,
+} from '../storage/IndexedDbWorkspacePersistence';
+import type { Conversation } from '../types/workspace';
 
 describe('useWorkspaceStore', () => {
   beforeEach(() => {
@@ -285,5 +296,232 @@ describe('useWorkspaceStore', () => {
       result.current.deleteMemory(memId);
     });
     expect(result.current.memories).toHaveLength(0);
+  });
+
+  it('restores saved normal conversations from local persistence without redundant rewrite', async () => {
+    const restored: Conversation = {
+      id: 'restored-thread',
+      title: 'Restored locally',
+      capabilityId: 'general-chat',
+      messages: [
+        {
+          id: 'restored-message',
+          role: 'user',
+          content: 'Saved on this device',
+          timestamp: '2026-11-30T09:00:00.000Z',
+        },
+      ],
+      createdAt: '2026-11-30T09:00:00.000Z',
+      updatedAt: '2026-11-30T09:00:00.000Z',
+    };
+    const persistence: WorkspacePersistence = {
+      load: vi.fn().mockResolvedValue([restored]),
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    const { result } = renderHook(() => useWorkspaceStore({ persistence }));
+
+    await waitFor(() => {
+      expect(result.current.conversations[0].id).toBe('restored-thread');
+      expect(result.current.localPersistenceStatus).toBe('ready');
+    });
+    expect(result.current.activeConversationId).toBe('restored-thread');
+    // No redundant save immediately after hydrating unchanged snapshot
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+    expect(persistence.save).not.toHaveBeenCalled();
+  });
+
+  it('flushes pending debounced local persistence on pagehide and never writes Incognito conversations', async () => {
+    const savedSnapshots: Conversation[][] = [];
+    const persistence: WorkspacePersistence = {
+      load: vi.fn().mockResolvedValue(null),
+      save: vi.fn(async (items: Conversation[]) => {
+        savedSnapshots.push(items.map((item) => ({ ...item })));
+      }),
+    };
+    const { result } = renderHook(() => useWorkspaceStore({ persistence }));
+
+    await waitFor(() => expect(result.current.localPersistenceStatus).toBe('ready'));
+    savedSnapshots.length = 0;
+
+    // Trigger a normal conversation update and immediately dispatch pagehide before 350ms debounce
+    act(() => {
+      result.current.createNewThread();
+    });
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    await waitFor(() => {
+      expect(savedSnapshots.length).toBeGreaterThanOrEqual(1);
+    });
+
+    savedSnapshots.length = 0;
+    act(() => result.current.enterIncognito());
+    await act(async () => {
+      await result.current.sendMessage('Do not persist this private message');
+    });
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+
+    expect(savedSnapshots).toHaveLength(0);
+    expect(result.current.activeConversation?.isIncognito).toBe(true);
+    expect(
+      result.current.conversations.some((conversation) =>
+        conversation.messages.some((message) =>
+          message.content.includes('Do not persist this private message'),
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  it('reports unavailable and error persistence states cleanly and validates corrupted IndexedDB records', async () => {
+    const unavailablePersistence = createIndexedDbWorkspacePersistence(undefined);
+    await expect(unavailablePersistence.load()).rejects.toBeInstanceOf(
+      LocalPersistenceUnavailableError,
+    );
+
+    const errorPersistence: WorkspacePersistence = {
+      load: vi.fn().mockRejectedValue(new Error('IndexedDB read failed')),
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    const { result } = renderHook(() =>
+      useWorkspaceStore({ persistence: errorPersistence }),
+    );
+    await waitFor(() => expect(result.current.localPersistenceStatus).toBe('error'));
+    expect(result.current.conversations.length).toBeGreaterThan(0);
+
+    // Reject snapshots with malformed individual message entries
+    const corruptFactory = {
+      open: () => {
+        const req = {
+          onupgradeneeded: null as null | (() => void),
+          onsuccess: null as null | (() => void),
+          onerror: null as null | (() => void),
+          onblocked: null as null | (() => void),
+          result: {
+            objectStoreNames: { contains: () => true },
+            transaction: () => {
+              const tx = {
+                oncomplete: null as null | (() => void),
+                onabort: null as null | (() => void),
+                onerror: null as null | (() => void),
+                objectStore: () => ({
+                  get: () => {
+                    const getReq = {
+                      onsuccess: null as null | (() => void),
+                      onerror: null as null | (() => void),
+                      result: {
+                        id: 'primary-workspace',
+                        schemaVersion: 1,
+                        updatedAt: '2026-11-30T09:00:00.000Z',
+                        conversations: [
+                          {
+                            id: 'bad-conv',
+                            title: 'Corrupt',
+                            capabilityId: 'general-chat',
+                            createdAt: '2026-11-30T09:00:00.000Z',
+                            updatedAt: '2026-11-30T09:00:00.000Z',
+                            messages: [{ id: 'bad-msg', role: 'user' }], // missing content/timestamp
+                          },
+                        ],
+                      },
+                    };
+                    queueMicrotask(() => {
+                      getReq.onsuccess?.();
+                      tx.oncomplete?.();
+                    });
+                    return getReq;
+                  },
+                }),
+              };
+              return tx;
+            },
+          },
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req as unknown as IDBOpenDBRequest;
+      },
+    } as unknown as IDBFactory;
+
+    const corruptPersistence = createIndexedDbWorkspacePersistence(corruptFactory);
+    await expect(corruptPersistence.load()).rejects.toThrow(/invalid conversation/i);
+  });
+
+  it('filters Incognito records, marks interrupted streams aborted, and preserves partial output on mid-stream error', async () => {
+    const normal: Conversation = {
+      id: 'normal',
+      title: 'Normal',
+      capabilityId: 'general-chat',
+      messages: [
+        {
+          id: 'streaming',
+          role: 'assistant',
+          content: 'Partial answer',
+          timestamp: '2026-11-30T09:00:00.000Z',
+          status: 'streaming',
+        },
+      ],
+      createdAt: '2026-11-30T09:00:00.000Z',
+      updatedAt: '2026-11-30T09:00:00.000Z',
+    };
+    const incognito: Conversation = { ...normal, id: 'private', isIncognito: true };
+    const stored = prepareConversationsForLocalStorage([normal, incognito]);
+    expect(stored.map((item) => item.id)).toEqual(['normal']);
+    expect(stored[0].messages[0].status).toBe('aborted');
+    expect(stored[0].messages[0].content).toBe('Partial answer');
+
+    // Verify useWorkspaceStore preserves partial streamed deltas on mid-stream error when no fallback runs
+    const adapters = new AdapterRegistry();
+    const models = new ModelRegistry();
+    models.setProviderAvailability('mock-demo', 'disabled');
+    models.upsertModel({
+      id: 'flaky-stream-model',
+      providerId: 'flaky-provider',
+      displayName: 'Flaky Model',
+      shortDescription: 'Partial then error',
+      capabilities: {
+        chat: true,
+        streaming: true,
+        code: false,
+        reasoning: false,
+        vision: false,
+        localExecution: true,
+      },
+      contextWindowTokens: 4096,
+      privacyTier: 'local-device',
+      availability: 'active',
+      isDefault: true,
+    });
+    adapters.register({
+      id: 'flaky-provider',
+      displayName: 'Flaky Provider',
+      isMock: false,
+      supportsModel: (id: string) => id === 'flaky-stream-model',
+      async checkHealth() {
+        return { providerId: this.id, healthy: true, detail: 'ok' };
+      },
+      async *streamChat() {
+        yield { type: 'delta', text: 'First half of answer' };
+        throw new Error('upstream dropped');
+      },
+    });
+
+    const brain = new EferBrain({
+      adapterRegistry: adapters,
+      modelRegistry: models,
+      fallbackCoordinator: new FallbackCoordinator('ask-first'),
+    });
+    const { result } = renderHook(() => useWorkspaceStore({ brain }));
+
+    await act(async () => {
+      const sendRes = await result.current.sendMessage('Trigger partial error');
+      expect(sendRes).toEqual({ ok: false, reason: 'error' });
+    });
+
+    const assistantMsg = result.current.activeConversation?.messages.find(
+      (m) => m.role === 'assistant',
+    );
+    expect(assistantMsg?.status).toBe('error');
+    expect(assistantMsg?.content).toContain('First half of answer');
+    expect(assistantMsg?.content).toContain('[Interrupted:');
   });
 });

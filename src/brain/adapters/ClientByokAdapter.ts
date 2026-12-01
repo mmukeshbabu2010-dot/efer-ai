@@ -204,12 +204,39 @@ export function maskApiKey(apiKey: string): string {
   return `••••${cleaned.slice(-4)}`;
 }
 
+function stripHostBracketsAndDots(hostname: string): string {
+  return hostname
+    .toLowerCase()
+    .replace(/^\[/, '')
+    .replace(/\]$/, '')
+    .replace(/\.+$/, '');
+}
+
 function isLoopbackHost(hostname: string): boolean {
+  const normalized = stripHostBracketsAndDots(hostname);
   return (
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '[::1]' ||
-    hostname === '::1'
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '::1'
+  );
+}
+
+function isBlockedByokHost(hostname: string): boolean {
+  const normalized = stripHostBracketsAndDots(hostname);
+  return (
+    normalized === '0.0.0.0' ||
+    normalized === '::' ||
+    normalized === '::ffff:0:0' ||
+    normalized === '::ffff:0.0.0.0' ||
+    normalized.startsWith('169.254.') ||
+    normalized.startsWith('::ffff:a9fe:') ||
+    normalized.startsWith('::ffff:169.254.') ||
+    /^fe[89ab][0-9a-f]:/.test(normalized) ||
+    normalized === 'fd00:ec2::254' ||
+    normalized === 'metadata.google.internal' ||
+    normalized === 'metadata' ||
+    normalized === 'metadata.azure.internal' ||
+    normalized === 'instance-data'
   );
 }
 
@@ -234,16 +261,7 @@ export function normalizeByokBaseUrl(rawUrl: string): string {
     throw new Error('Base URL must not include query parameters or fragments.');
   }
   const hostname = parsed.hostname.toLowerCase();
-  if (
-    hostname === '0.0.0.0' ||
-    hostname.startsWith('169.254.') ||
-    hostname.startsWith('[fe80:') ||
-    hostname.startsWith('fe80:') ||
-    hostname === '[fd00:ec2::254]' ||
-    hostname === 'fd00:ec2::254' ||
-    hostname === 'metadata.google.internal' ||
-    hostname === 'metadata'
-  ) {
+  if (isBlockedByokHost(hostname)) {
     throw new Error('Link-local and metadata endpoints are not allowed.');
   }
   if (parsed.protocol === 'http:' && !isLoopbackHost(hostname)) {
@@ -478,6 +496,32 @@ function readCredentialMap(storage: Storage | null): Record<string, string> {
   }
 }
 
+function readStorageValue(storage: Storage | null, key: string): string | null {
+  if (!storage) return null;
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function restoreStorageValue(
+  storage: Storage | null,
+  key: string,
+  previousValue: string | null,
+): void {
+  if (!storage) return;
+  try {
+    if (previousValue === null) {
+      storage.removeItem(key);
+    } else {
+      storage.setItem(key, previousValue);
+    }
+  } catch {
+    // Ignore rollback failure when storage itself is unavailable
+  }
+}
+
 function writeCredentialMap(
   storage: Storage | null,
   map: Record<string, string>,
@@ -702,20 +746,56 @@ export function saveByokProvidersToStorage(
     };
   });
 
+  const previousConfigRaw = readStorageValue(configStorage, BYOK_STORAGE_KEY);
+  const previousSessionRaw = readStorageValue(
+    sessionCredentialStorage,
+    BYOK_CREDENTIALS_STORAGE_KEY,
+  );
+  const previousPersistentRaw = readStorageValue(
+    persistentCredentialStorage,
+    BYOK_CREDENTIALS_STORAGE_KEY,
+  );
+
   // Verify separated credential writes before scrubbing/updating config storage.
   const sessionSaved = writeCredentialMap(sessionCredentialStorage, sessionCreds);
-  const persistentSaved = writeCredentialMap(
-    persistentCredentialStorage,
-    persistentCreds,
-  );
-  const credentialsSaved = sessionSaved && persistentSaved;
-
-  if (!credentialsSaved && options.preserveLegacyOnCredentialFailure) {
+  if (!sessionSaved) {
+    restoreStorageValue(
+      sessionCredentialStorage,
+      BYOK_CREDENTIALS_STORAGE_KEY,
+      previousSessionRaw,
+    );
     return {
       ok: false,
       credentialsSaved: false,
       configSaved: false,
-      error: BYOK_MIGRATION_FAILED_WARNING,
+      error: options.preserveLegacyOnCredentialFailure
+        ? BYOK_MIGRATION_FAILED_WARNING
+        : 'Could not write BYOK API credentials to browser session storage (quota or privacy restriction).',
+    };
+  }
+
+  const persistentSaved = writeCredentialMap(
+    persistentCredentialStorage,
+    persistentCreds,
+  );
+  if (!persistentSaved) {
+    restoreStorageValue(
+      sessionCredentialStorage,
+      BYOK_CREDENTIALS_STORAGE_KEY,
+      previousSessionRaw,
+    );
+    restoreStorageValue(
+      persistentCredentialStorage,
+      BYOK_CREDENTIALS_STORAGE_KEY,
+      previousPersistentRaw,
+    );
+    return {
+      ok: false,
+      credentialsSaved: false,
+      configSaved: false,
+      error: options.preserveLegacyOnCredentialFailure
+        ? BYOK_MIGRATION_FAILED_WARNING
+        : 'Could not write BYOK API credentials to browser device storage (quota or privacy restriction).',
     };
   }
 
@@ -735,13 +815,24 @@ export function saveByokProvidersToStorage(
     }
   }
 
-  if (!credentialsSaved || !configSaved) {
+  if (!configSaved) {
+    restoreStorageValue(configStorage, BYOK_STORAGE_KEY, previousConfigRaw);
+    restoreStorageValue(
+      sessionCredentialStorage,
+      BYOK_CREDENTIALS_STORAGE_KEY,
+      previousSessionRaw,
+    );
+    restoreStorageValue(
+      persistentCredentialStorage,
+      BYOK_CREDENTIALS_STORAGE_KEY,
+      previousPersistentRaw,
+    );
     return {
       ok: false,
-      credentialsSaved,
-      configSaved,
-      error: !credentialsSaved
-        ? 'Could not write BYOK API credentials to browser storage (quota or privacy restriction).'
+      credentialsSaved: false,
+      configSaved: false,
+      error: options.preserveLegacyOnCredentialFailure
+        ? BYOK_MIGRATION_FAILED_WARNING
         : 'Could not write BYOK provider configuration to browser storage.',
     };
   }

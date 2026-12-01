@@ -5,10 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import http from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProductionServer, forwardGeminiStream } from '../../server.js';
 import providersHandler from '../../api/providers.js';
 import chatHandler, { config as chatHandlerConfig } from '../../api/chat.js';
+import healthHandler from '../../api/health.js';
 
 describe('production static & SPA server', () => {
   let tempDir: string;
@@ -496,5 +497,207 @@ describe('production static & SPA server', () => {
       await new Promise<void>((resolve) => apiServer.close(() => resolve()));
     }
   });
-});
 
+  it('enforces EFER_PROXY_ACCESS_TOKEN Bearer auth, VERCEL fail-closed unauthenticated guard, max_tokens cap, and /api/health', async () => {
+    const prevToken = process.env.EFER_PROXY_ACCESS_TOKEN;
+    const prevVercel = process.env.VERCEL;
+    const prevAllowUnauth = process.env.ALLOW_UNAUTHENTICATED_PROXY;
+    const prevGroq = process.env.GROQ_API_KEY;
+
+    let capturedUpstreamBody: Record<string, unknown> | null = null;
+    const captureFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedUpstreamBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Protected OK' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const authServer = createProductionServer(distDir, {
+      fetchImpl: captureFetch as typeof fetch,
+    });
+    await new Promise<void>((resolve) => authServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = authServer.address() as AddressInfo;
+    const authUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // 1. /api/health works on Node and Vercel serverless handler
+      const nodeApiHealth = await fetch(`${authUrl}/api/health`);
+      expect(nodeApiHealth.status).toBe(200);
+      expect(await nodeApiHealth.json()).toEqual({ status: 'ok', buildReady: true });
+
+      const vercelHealthServer = http.createServer((req, res) => healthHandler(req, res));
+      await new Promise<void>((resolve) =>
+        vercelHealthServer.listen(0, '127.0.0.1', () => resolve()),
+      );
+      const vhAddr = vercelHealthServer.address() as AddressInfo;
+      try {
+        const vhRes = await fetch(`http://127.0.0.1:${vhAddr.port}/api/health`);
+        expect(vhRes.status).toBe(200);
+        expect(await vhRes.json()).toEqual({ status: 'ok' });
+        const vhMethodErr = await fetch(`http://127.0.0.1:${vhAddr.port}/api/health`, {
+          method: 'POST',
+        });
+        expect(vhMethodErr.status).toBe(405);
+      } finally {
+        await new Promise<void>((resolve) => vercelHealthServer.close(() => resolve()));
+      }
+
+      // 2. Vercel unauthenticated deployment fails closed with 403
+      process.env.VERCEL = '1';
+      delete process.env.EFER_PROXY_ACCESS_TOKEN;
+      delete process.env.ALLOW_UNAUTHENTICATED_PROXY;
+      process.env.GROQ_API_KEY = 'gsk-test-secret';
+
+      const blockedProvidersRes = await fetch(`${authUrl}/api/providers`);
+      const blockedProviders = (await blockedProvidersRes.json()) as {
+        accessBlockedUnconfigured?: boolean;
+      };
+      expect(blockedProviders.accessBlockedUnconfigured).toBe(true);
+
+      const blockedChatRes = await fetch(`${authUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+      expect(blockedChatRes.status).toBe(403);
+
+      // 3. Shared EFER_PROXY_ACCESS_TOKEN protects /api/chat (401 without/invalid, 200 with valid Bearer)
+      process.env.EFER_PROXY_ACCESS_TOKEN = 'efer-secret-passcode-2026';
+
+      const providersWithAuth = (await (
+        await fetch(`${authUrl}/api/providers`)
+      ).json()) as { authRequired?: boolean; accessBlockedUnconfigured?: boolean };
+      expect(providersWithAuth.authRequired).toBe(true);
+      expect(providersWithAuth.accessBlockedUnconfigured).toBe(false);
+
+      const unauthChat = await fetch(`${authUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+      expect(unauthChat.status).toBe(401);
+
+      const wrongAuthChat = await fetch(`${authUrl}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer wrong-token',
+        },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'hi' }],
+        }),
+      });
+      expect(wrongAuthChat.status).toBe(401);
+
+      const validAuthChat = await fetch(`${authUrl}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer efer-secret-passcode-2026',
+        },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'hi' }],
+          maxOutputTokens: 999999,
+        }),
+      });
+      expect(validAuthChat.status).toBe(200);
+      expect((capturedUpstreamBody as Record<string, unknown> | null)?.max_tokens).toBe(4096);
+    } finally {
+      await new Promise<void>((resolve) => authServer.close(() => resolve()));
+      if (prevToken === undefined) delete process.env.EFER_PROXY_ACCESS_TOKEN;
+      else process.env.EFER_PROXY_ACCESS_TOKEN = prevToken;
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      if (prevAllowUnauth === undefined) delete process.env.ALLOW_UNAUTHENTICATED_PROXY;
+      else process.env.ALLOW_UNAUTHENTICATED_PROXY = prevAllowUnauth;
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+    }
+  });
+
+  it('aborts upstream signal and cancels upstream SSE reader when client disconnects mid-stream', async () => {
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevVercel = process.env.VERCEL;
+    const prevToken = process.env.EFER_PROXY_ACCESS_TOKEN;
+    process.env.GROQ_API_KEY = 'gsk-disconnect-test';
+    delete process.env.VERCEL;
+    delete process.env.EFER_PROXY_ACCESS_TOKEN;
+
+    let upstreamSignalAborted = false;
+    let upstreamReaderCanceled = false;
+    const encoder = new TextEncoder();
+
+    const hangingStreamFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        upstreamSignalAborted = true;
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ delta: { content: 'First' } }] })}\n\n`,
+            ),
+          );
+        },
+        cancel() {
+          upstreamReaderCanceled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+
+    const disconnectServer = createProductionServer(distDir, {
+      fetchImpl: hangingStreamFetch as typeof fetch,
+    });
+    await new Promise<void>((resolve) =>
+      disconnectServer.listen(0, '127.0.0.1', () => resolve()),
+    );
+    const addr = disconnectServer.address() as AddressInfo;
+
+    try {
+      const clientAbort = new AbortController();
+      const response = await fetch(`http://127.0.0.1:${addr.port}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modelId: 'proxy:groq-llama',
+          messages: [{ role: 'user', content: 'Stream and disconnect' }],
+        }),
+        signal: clientAbort.signal,
+      });
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const firstChunk = await reader.read();
+      expect(new TextDecoder().decode(firstChunk.value)).toContain('First');
+
+      clientAbort.abort();
+      await vi.waitFor(
+        () => {
+          expect(upstreamSignalAborted).toBe(true);
+          expect(upstreamReaderCanceled).toBe(true);
+        },
+        { timeout: 2000 },
+      );
+    } finally {
+      await new Promise<void>((resolve) => disconnectServer.close(() => resolve()));
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      if (prevToken === undefined) delete process.env.EFER_PROXY_ACCESS_TOKEN;
+      else process.env.EFER_PROXY_ACCESS_TOKEN = prevToken;
+    }
+  });
+});

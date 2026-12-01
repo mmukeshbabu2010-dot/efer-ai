@@ -31,15 +31,33 @@ describe('OllamaAdapter', () => {
     expect(() => normalizeOllamaBaseUrl('http://0.0.0.0:11434')).toThrow(
       /metadata/i,
     );
+    expect(() => normalizeOllamaBaseUrl('http://[::]:11434')).toThrow(
+      /metadata/i,
+    );
+    expect(() => normalizeOllamaBaseUrl('http://[::ffff:169.254.169.254]:11434')).toThrow(
+      /metadata/i,
+    );
+    expect(() => normalizeOllamaBaseUrl('http://[::ffff:0.0.0.0]:11434')).toThrow(
+      /metadata/i,
+    );
+    expect(() => normalizeOllamaBaseUrl('http://metadata.google.internal./')).toThrow(
+      /metadata/i,
+    );
     expect(() => normalizeOllamaBaseUrl('http://[fe80::1]:11434')).toThrow(
       /metadata/i,
     );
     expect(() => normalizeOllamaBaseUrl('http://[fd00:ec2::254]:11434')).toThrow(
       /metadata/i,
     );
+    expect(normalizeOllamaBaseUrl('http://192.168.1.50:11434/\n')).toBe(
+      'http://192.168.1.50:11434',
+    );
+    expect(normalizeOllamaBaseUrl('http://[::1]:11434/')).toBe(
+      'http://[::1]:11434',
+    );
   });
 
-  it('checks /api/tags health honestly on success and unreachable failure', async () => {
+  it('checks /api/tags health honestly on success, unreachable failure, and timeout', async () => {
     const healthyFetch = vi.fn(async () =>
       new Response(
         JSON.stringify({ models: [{ name: 'llama3.2' }, { name: 'qwen2.5' }] }),
@@ -54,6 +72,10 @@ describe('OllamaAdapter', () => {
     expect((healthyFetch as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]).toMatchObject({
       redirect: 'error',
     });
+    expect(
+      ((healthyFetch as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as RequestInit)
+        ?.signal,
+    ).toBeDefined();
 
     const failingFetch = vi.fn(async () => {
       throw new Error('Connection refused');

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -13,6 +14,8 @@ const MAX_TOTAL_CHARS = 200_000;
 const DEFAULT_RATE_LIMIT_MAX = 30;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const UPSTREAM_TIMEOUT_MS = 45_000;
+const DEFAULT_UPSTREAM_MAX_TOKENS = 2048;
+const MAX_UPSTREAM_MAX_TOKENS = 4096;
 
 const ALLOWED_PROXY_MODELS = new Set([
   'proxy:groq-llama',
@@ -171,6 +174,44 @@ function isAllowedSameOrigin(req) {
   }
 
   return true;
+}
+
+function getConfiguredProxyToken() {
+  return typeof process.env.EFER_PROXY_ACCESS_TOKEN === 'string'
+    ? process.env.EFER_PROXY_ACCESS_TOKEN.trim()
+    : '';
+}
+
+function isPublicProxyUnconfiguredBlocked() {
+  return (
+    process.env.VERCEL === '1' &&
+    !getConfiguredProxyToken() &&
+    process.env.ALLOW_UNAUTHENTICATED_PROXY !== 'true'
+  );
+}
+
+function extractProxyAccessToken(req) {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string') {
+    const match = /^bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (match?.[1]) {
+      return match[1].trim();
+    }
+  }
+  const altHeader = req.headers['x-efer-access-token'];
+  if (typeof altHeader === 'string' && altHeader.trim()) {
+    return altHeader.trim();
+  }
+  return '';
+}
+
+function hasValidProxyToken(req, configuredToken) {
+  if (!configuredToken) return true;
+  const candidate = extractProxyAccessToken(req);
+  if (!candidate) return false;
+  const expectedDigest = crypto.createHash('sha256').update(configuredToken, 'utf8').digest();
+  const actualDigest = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+  return crypto.timingSafeEqual(expectedDigest, actualDigest);
 }
 
 function getClientIp(req) {
@@ -355,6 +396,10 @@ export async function forwardOpenAiCompatibleStream(upstreamRes, req, res, signa
   let sawDone = false;
   let sawFinishReason = false;
   let bufferOverflow = false;
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
 
   const processLine = (rawLine) => {
     const line = rawLine.trim();
@@ -411,6 +456,10 @@ export async function forwardOpenAiCompatibleStream(upstreamRes, req, res, signa
       }
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
+    if (signal?.aborted || res.destroyed) {
+      await reader.cancel().catch(() => undefined);
+    }
     reader.releaseLock();
   }
 
@@ -454,6 +503,10 @@ export async function forwardGeminiStream(upstreamRes, req, res, signal) {
   let sawDone = false;
   let sawFinishReason = false;
   let bufferOverflow = false;
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
 
   const processLine = (rawLine) => {
     const line = rawLine.trim();
@@ -515,6 +568,10 @@ export async function forwardGeminiStream(upstreamRes, req, res, signal) {
       }
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
+    if (signal?.aborted || res.destroyed) {
+      await reader.cancel().catch(() => undefined);
+    }
     reader.releaseLock();
   }
 
@@ -532,14 +589,33 @@ export async function forwardGeminiStream(upstreamRes, req, res, signal) {
   }
 }
 
+export function handleApiHealth(req, res, options = {}) {
+  const method = req.method ?? 'GET';
+  const payload =
+    typeof options.buildReady === 'boolean'
+      ? { status: 'ok', buildReady: options.buildReady }
+      : { status: 'ok' };
+  res.writeHead(
+    200,
+    withSecurityHeaders(req, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store, private',
+    }),
+  );
+  res.end(method === 'HEAD' ? undefined : JSON.stringify(payload));
+}
+
 export function handleApiProviders(req, res) {
   const method = req.method ?? 'GET';
+  const configuredToken = getConfiguredProxyToken();
   const body = JSON.stringify({
     configured: {
       gemini: false,
       groq: Boolean(process.env.GROQ_API_KEY),
       openrouter: Boolean(process.env.OPENROUTER_API_KEY),
     },
+    authRequired: Boolean(configuredToken),
+    accessBlockedUnconfigured: isPublicProxyUnconfiguredBlocked(),
     note: 'API keys remain strictly server-side. Gemini is deferred pending eligibility review.',
   });
   res.writeHead(
@@ -555,6 +631,28 @@ export function handleApiProviders(req, res) {
 export async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
   if (!isAllowedSameOrigin(req)) {
     sendJsonError(req, res, 403, 'Cross-origin API requests are not permitted.');
+    return;
+  }
+
+  if (isPublicProxyUnconfiguredBlocked()) {
+    sendJsonError(
+      req,
+      res,
+      403,
+      'Server proxy is disabled on public deployments until EFER_PROXY_ACCESS_TOKEN is configured (or ALLOW_UNAUTHENTICATED_PROXY=true for testing).',
+    );
+    return;
+  }
+
+  const configuredToken = getConfiguredProxyToken();
+  if (configuredToken && !hasValidProxyToken(req, configuredToken)) {
+    sendJsonError(
+      req,
+      res,
+      401,
+      'Server proxy access passcode is required or invalid.',
+      { 'WWW-Authenticate': 'Bearer' },
+    );
     return;
   }
 
@@ -611,17 +709,23 @@ export async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
     return;
   }
 
+  const requestedMaxTokens =
+    typeof body?.maxOutputTokens === 'number' && Number.isFinite(body.maxOutputTokens)
+      ? Math.min(MAX_UPSTREAM_MAX_TOKENS, Math.max(1, Math.trunc(body.maxOutputTokens)))
+      : DEFAULT_UPSTREAM_MAX_TOKENS;
+
   const controller = new AbortController();
   const timeoutTimer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-  res.on('close', () => {
+  const handleDisconnect = () => {
     clearTimeout(timeoutTimer);
     if (!res.writableEnded) {
       controller.abort();
     }
-  });
+  };
+  req.on('aborted', handleDisconnect);
+  res.on('close', handleDisconnect);
 
   try {
-
     if (modelId === 'proxy:groq-llama' || modelId === 'proxy:openrouter') {
       const isGroq = modelId === 'proxy:groq-llama';
       const apiKey = isGroq ? process.env.GROQ_API_KEY : process.env.OPENROUTER_API_KEY;
@@ -646,6 +750,7 @@ export async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
         body: JSON.stringify({
           model: upstreamModel,
           stream: true,
+          max_tokens: requestedMaxTokens,
           messages,
         }),
         signal: controller.signal,
@@ -676,6 +781,8 @@ export async function handleProxyChat(req, res, fetchImpl, checkRateLimit) {
     }
   } finally {
     clearTimeout(timeoutTimer);
+    req.off('aborted', handleDisconnect);
+    res.off('close', handleDisconnect);
   }
 }
 
@@ -728,16 +835,13 @@ export function createProductionServer(
       realDistDir = resolvedDistDir;
     }
 
-    if (pathname === '/health') {
+    if (pathname === '/health' || pathname === '/api/health') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJsonError(req, res, 405, 'Method Not Allowed.', { Allow: 'GET, HEAD' });
+        return;
+      }
       const buildReady = (await resolveSafeStaticFile(realDistDir, indexHtmlPath)) !== null;
-      res.writeHead(
-        200,
-        withSecurityHeaders(req, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store, private',
-        }),
-      );
-      res.end(JSON.stringify({ status: 'ok', buildReady }));
+      handleApiHealth(req, res, { buildReady });
       return;
     }
 

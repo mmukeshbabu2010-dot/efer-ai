@@ -70,10 +70,19 @@ describe('ClientByokAdapter', () => {
     expect(() => normalizeByokBaseUrl('http://[fe80::1]/v1')).toThrow(/metadata/i);
     expect(() => normalizeByokBaseUrl('http://[fd00:ec2::254]/v1')).toThrow(/metadata/i);
     expect(() => normalizeByokBaseUrl('http://0.0.0.0:8080/v1')).toThrow(/metadata/i);
+    expect(() => normalizeByokBaseUrl('http://[::]:8080/v1')).toThrow(/metadata/i);
+    expect(() => normalizeByokBaseUrl('http://[::ffff:169.254.169.254]/v1')).toThrow(
+      /metadata/i,
+    );
+    expect(() => normalizeByokBaseUrl('http://[::ffff:0.0.0.0]/v1')).toThrow(/metadata/i);
+    expect(() => normalizeByokBaseUrl('https://metadata.google.internal./v1')).toThrow(
+      /metadata/i,
+    );
     expect(() => normalizeByokBaseUrl('http://remote-provider.example/v1')).toThrow(
       /https:\/\//i,
     );
     expect(normalizeByokBaseUrl('http://localhost:1234/v1/')).toBe('http://localhost:1234/v1');
+    expect(normalizeByokBaseUrl('http://[::1]:1234/v1/')).toBe('http://[::1]:1234/v1');
     expect(normalizeByokBaseUrl('https://api.openai.com/v1/')).toBe('https://api.openai.com/v1');
 
     const activeItem = makeSampleConfig();
@@ -267,6 +276,88 @@ describe('ClientByokAdapter', () => {
     } finally {
       setItemSpy.mockRestore();
     }
+  });
+
+  it('rolls back session and persistent credential stores cleanly if persistent or config write fails', () => {
+    const initialSession = makeSampleConfig({
+      id: 'existing-session',
+      apiKey: 'sk-existing-session',
+      rememberKeyOnDevice: false,
+    });
+    const initialDevice = makeSampleConfig({
+      id: 'existing-device',
+      apiKey: 'sk-existing-device',
+      rememberKeyOnDevice: true,
+    });
+    saveByokProvidersToStorage([initialSession, initialDevice]);
+
+    const nextSession = makeSampleConfig({
+      id: 'next-session',
+      apiKey: 'sk-next-session',
+      rememberKeyOnDevice: false,
+    });
+    const nextDevice = makeSampleConfig({
+      id: 'next-device',
+      apiKey: 'sk-next-device',
+      rememberKeyOnDevice: true,
+    });
+
+    const makeMemoryStorage = (failOnKey?: string): Storage => {
+      const store = new Map<string, string>();
+      return {
+        get length() {
+          return store.size;
+        },
+        clear: () => store.clear(),
+        key: (index: number) => Array.from(store.keys())[index] ?? null,
+        getItem: (key: string) => store.get(key) ?? null,
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+        setItem: (key: string, value: string) => {
+          if (failOnKey && key === failOnKey) {
+            throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+          }
+          store.set(key, value);
+        },
+      };
+    };
+
+    const configStore = makeMemoryStorage();
+    const sessionStore = makeMemoryStorage();
+    const persistentStore = makeMemoryStorage();
+
+    expect(
+      saveByokProvidersToStorage(
+        [initialSession, initialDevice],
+        configStore,
+        sessionStore,
+        persistentStore,
+      ).ok,
+    ).toBe(true);
+
+    const failingConfigStore: Storage = {
+      ...configStore,
+      setItem: (key: string, value: string) => {
+        if (key === BYOK_STORAGE_KEY) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        configStore.setItem(key, value);
+      },
+    };
+
+    const failResult = saveByokProvidersToStorage(
+      [nextSession, nextDevice],
+      failingConfigStore,
+      sessionStore,
+      persistentStore,
+    );
+    expect(failResult.ok).toBe(false);
+    // Session and persistent credentials must be rolled back to initial values
+    expect(sessionStore.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('sk-existing-session');
+    expect(sessionStore.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).not.toContain('sk-next-session');
+    expect(persistentStore.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).toContain('sk-existing-device');
+    expect(persistentStore.getItem(BYOK_CREDENTIALS_STORAGE_KEY)).not.toContain('sk-next-device');
   });
 
   it('blocks the incompatible Anthropic preset in draft validation, testConnection, and registry sync', async () => {

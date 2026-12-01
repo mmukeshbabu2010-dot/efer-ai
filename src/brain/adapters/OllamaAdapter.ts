@@ -11,8 +11,38 @@ export interface OllamaAdapterOptions {
   fetchImpl?: typeof fetch;
 }
 
+const OLLAMA_HEALTH_TIMEOUT_MS = 10_000;
+
+function stripOllamaControlChars(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+}
+
+function isBlockedMetadataOrUnspecifiedHost(rawHostname: string): boolean {
+  const normalized = rawHostname
+    .toLowerCase()
+    .replace(/^\[/, '')
+    .replace(/\]$/, '')
+    .replace(/\.+$/, '');
+
+  return (
+    normalized === '0.0.0.0' ||
+    normalized === '::' ||
+    normalized === '::ffff:0:0' ||
+    normalized === '::ffff:0.0.0.0' ||
+    normalized.startsWith('169.254.') ||
+    normalized.startsWith('::ffff:a9fe:') ||
+    normalized.startsWith('::ffff:169.254.') ||
+    /^fe[89ab][0-9a-f]:/.test(normalized) ||
+    normalized === 'fd00:ec2::254' ||
+    normalized === 'metadata.google.internal' ||
+    normalized === 'metadata' ||
+    normalized === 'metadata.azure.internal' ||
+    normalized === 'instance-data'
+  );
+}
+
 export function normalizeOllamaBaseUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  const trimmed = stripOllamaControlChars(rawUrl).replace(/\/+$/, '');
   const parsed = new URL(trimmed);
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Ollama endpoint must use http: or https:.');
@@ -23,17 +53,7 @@ export function normalizeOllamaBaseUrl(rawUrl: string): string {
   if (parsed.search || parsed.hash) {
     throw new Error('Ollama endpoint URL must not include query parameters or hashes.');
   }
-  const hostname = parsed.hostname.toLowerCase();
-  if (
-    hostname === '0.0.0.0' ||
-    hostname.startsWith('169.254.') ||
-    hostname.startsWith('[fe80:') ||
-    hostname.startsWith('fe80:') ||
-    hostname === '[fd00:ec2::254]' ||
-    hostname === 'fd00:ec2::254' ||
-    hostname === 'metadata.google.internal' ||
-    hostname === 'metadata'
-  ) {
+  if (isBlockedMetadataOrUnspecifiedHost(parsed.hostname)) {
     throw new Error('Link-local and metadata endpoints are not allowed.');
   }
   return parsed.toString().replace(/\/+$/, '');
@@ -67,10 +87,16 @@ export class OllamaAdapter implements ProviderAdapter {
   }
 
   async checkHealth(): Promise<ProviderHealthStatus> {
+    const timeoutController = new AbortController();
+    const timeoutId = globalThis.setTimeout(
+      () => timeoutController.abort(),
+      OLLAMA_HEALTH_TIMEOUT_MS,
+    );
     try {
       const response = await this.fetchImpl(`${this.baseUrl}/api/tags`, {
         method: 'GET',
         redirect: 'error',
+        signal: timeoutController.signal,
       });
       if (!response.ok) {
         return {
@@ -92,8 +118,12 @@ export class OllamaAdapter implements ProviderAdapter {
       return {
         providerId: this.id,
         healthy: false,
-        detail: `Unable to reach Ollama at ${this.baseUrl}. Ensure Ollama is running locally with CORS allowed.`,
+        detail: timeoutController.signal.aborted
+          ? `Ollama health check at ${this.baseUrl} timed out.`
+          : `Unable to reach Ollama at ${this.baseUrl}. Ensure Ollama is running locally with CORS allowed.`,
       };
+    } finally {
+      globalThis.clearTimeout(timeoutId);
     }
   }
 

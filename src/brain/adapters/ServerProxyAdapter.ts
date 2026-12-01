@@ -6,9 +6,56 @@ import type {
 } from '../types';
 import type { ProviderAdapter } from './ProviderAdapter';
 
+export const PROXY_ACCESS_TOKEN_STORAGE_KEY = 'efer-proxy-access-token-v1';
+const PROXY_PROBE_TIMEOUT_MS = 10_000;
+
+function getDefaultSessionStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      return sessionStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function loadProxyAccessTokenFromSession(
+  storage: Storage | null = getDefaultSessionStorage(),
+): string {
+  if (!storage) return '';
+  try {
+    return (storage.getItem(PROXY_ACCESS_TOKEN_STORAGE_KEY) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveProxyAccessTokenToSession(
+  token: string,
+  storage: Storage | null = getDefaultSessionStorage(),
+): void {
+  if (!storage) return;
+  const cleaned = token.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  try {
+    if (!cleaned) {
+      storage.removeItem(PROXY_ACCESS_TOKEN_STORAGE_KEY);
+    } else {
+      storage.setItem(PROXY_ACCESS_TOKEN_STORAGE_KEY, cleaned);
+    }
+  } catch {
+    // Ignore storage write restriction cleanly
+  }
+}
+
 export interface ServerProxyAdapterOptions {
   endpointBase?: string;
   fetchImpl?: typeof fetch;
+  accessToken?: string;
+  sessionStorage?: Storage | null;
 }
 
 export interface ServerProxyStatus {
@@ -18,6 +65,8 @@ export interface ServerProxyStatus {
     groq: boolean;
     openrouter: boolean;
   };
+  authRequired?: boolean;
+  accessBlockedUnconfigured?: boolean;
   detail: string;
 }
 
@@ -28,10 +77,30 @@ export class ServerProxyAdapter implements ProviderAdapter {
 
   private readonly endpointBase: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly sessionStorageRef: Storage | null;
+  private accessTokenOverride: string | undefined;
 
   constructor(options: ServerProxyAdapterOptions = {}) {
     this.endpointBase = (options.endpointBase ?? '/api').replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sessionStorageRef =
+      options.sessionStorage !== undefined
+        ? options.sessionStorage
+        : getDefaultSessionStorage();
+    this.accessTokenOverride = options.accessToken;
+  }
+
+  getAccessToken(): string {
+    if (this.accessTokenOverride !== undefined) {
+      return this.accessTokenOverride.trim();
+    }
+    return loadProxyAccessTokenFromSession(this.sessionStorageRef);
+  }
+
+  setAccessToken(token: string): void {
+    const cleaned = token.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    this.accessTokenOverride = cleaned;
+    saveProxyAccessTokenToSession(cleaned, this.sessionStorageRef);
   }
 
   supportsModel(modelId: string): boolean {
@@ -39,9 +108,15 @@ export class ServerProxyAdapter implements ProviderAdapter {
   }
 
   async inspectProxyProviders(): Promise<ServerProxyStatus> {
+    const timeoutController = new AbortController();
+    const timeoutId = globalThis.setTimeout(
+      () => timeoutController.abort(),
+      PROXY_PROBE_TIMEOUT_MS,
+    );
     try {
       const response = await this.fetchImpl(`${this.endpointBase}/providers`, {
         method: 'GET',
+        signal: timeoutController.signal,
       });
       const contentType = response.headers.get('content-type') ?? '';
       if (!response.ok || !contentType.includes('application/json')) {
@@ -54,30 +129,47 @@ export class ServerProxyAdapter implements ProviderAdapter {
       }
       const data = (await response.json()) as {
         configured?: Partial<ServerProxyStatus['configured']>;
+        authRequired?: boolean;
+        accessBlockedUnconfigured?: boolean;
       };
       const configured = {
         gemini: Boolean(data.configured?.gemini),
         groq: Boolean(data.configured?.groq),
         openrouter: Boolean(data.configured?.openrouter),
       };
+      const authRequired = Boolean(data.authRequired);
+      const accessBlockedUnconfigured = Boolean(data.accessBlockedUnconfigured);
       const activeNames = Object.entries(configured)
         .filter(([, enabled]) => enabled)
         .map(([name]) => name);
 
+      let detail: string;
+      if (accessBlockedUnconfigured) {
+        detail =
+          'Server proxy is disabled on this public deployment until EFER_PROXY_ACCESS_TOKEN is configured.';
+      } else if (activeNames.length > 0) {
+        detail = `Server proxy reachable. Configured server-side keys: ${activeNames.join(', ')}.${authRequired ? ' Access passcode required.' : ''}`;
+      } else {
+        detail = 'Server proxy reachable, with no server-side provider keys configured yet.';
+      }
+
       return {
         reachable: true,
         configured,
-        detail:
-          activeNames.length > 0
-            ? `Server proxy reachable. Configured server-side keys: ${activeNames.join(', ')}.`
-            : 'Server proxy reachable, with no server-side provider keys configured yet.',
+        authRequired,
+        accessBlockedUnconfigured,
+        detail,
       };
     } catch {
       return {
         reachable: false,
         configured: { gemini: false, groq: false, openrouter: false },
-        detail: 'Server proxy endpoint is unreachable.',
+        detail: timeoutController.signal.aborted
+          ? 'Server proxy health probe timed out.'
+          : 'Server proxy endpoint is unreachable.',
       };
+    } finally {
+      globalThis.clearTimeout(timeoutId);
     }
   }
 
@@ -86,21 +178,33 @@ export class ServerProxyAdapter implements ProviderAdapter {
     const anyConfigured = Object.values(status.configured).some(Boolean);
     return {
       providerId: this.id,
-      healthy: status.reachable && anyConfigured,
+      healthy:
+        status.reachable && anyConfigured && !status.accessBlockedUnconfigured,
       detail: status.detail,
     };
   }
 
   async *streamChat(request: BrainRequest): AsyncIterable<ProviderRawChunk> {
     let response: Response;
+    const accessToken = this.getAccessToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
+
     try {
       response = await this.fetchImpl(`${this.endpointBase}/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           modelId: request.modelId,
           messages: request.messages,
           isIncognito: request.isIncognito,
+          ...(typeof request.maxOutputTokens === 'number'
+            ? { maxOutputTokens: request.maxOutputTokens }
+            : {}),
         }),
         signal: request.signal,
       });

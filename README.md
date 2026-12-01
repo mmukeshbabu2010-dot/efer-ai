@@ -8,11 +8,12 @@ A privacy-first, local-first AI workspace built with React, TypeScript, Tailwind
 - **Provider Adapters**:
   - **EFER Demo** (`mock-demo`): Built-in deterministic streaming simulator for offline testing and flow verification.
   - **Local Ollama** (`local-ollama`): Connects directly to your local Ollama HTTP runtime (default `http://localhost:11434`, requires Ollama CORS access when running in a browser).
-  - **Server Proxy** (`/api/chat`, `server-proxy`): Routes requests through the Node production server (`server.js`) or Vercel serverless API routes (`api/chat.js`, `api/providers.js`) using server-side environment variables (`GROQ_API_KEY`, `OPENROUTER_API_KEY`) without ever storing secrets in the browser. (Gemini integration is currently deferred pending age eligibility and provider terms review.)
-- **EFER Memory & Privacy Controls**:
-  - Add, search, edit, categorize, and delete long-term notes stored in browser `localStorage` (`efer-memory-v1`).
+  - **Server Proxy** (`/api/chat`, `server-proxy`): Routes requests through the Node production server (`server.js`) or Vercel serverless API routes (`api/chat.js`, `api/providers.js`, `api/health.js`) using server-side environment variables (`GROQ_API_KEY`, `OPENROUTER_API_KEY`) without ever storing secrets in the browser. (Gemini integration is currently deferred pending age eligibility and provider terms review.)
+- **Local Conversation Storage & Privacy Controls**:
+  - **IndexedDB Workspace Persistence (`src/storage/IndexedDbWorkspacePersistence.ts`)**: Normal conversations are persisted locally in browser IndexedDB (`efer-ai-local-workspace`) with schema validation, streaming-to-aborted normalization, and `pagehide`/`visibilitychange` flush. Incognito sessions, API keys, and draft attachments are never written to IndexedDB.
+  - **EFER Memory**: Add, search, edit, categorize, and delete long-term notes stored in browser `localStorage` (`efer-memory-v1`).
   - Save non-Incognito conversation messages to Memory and pause/resume memory injection per thread (`Remember this chat`).
-  - **Incognito Mode**: Strictly isolated in temporary RAM, excluded from normal history, exports, Activity Logs, and EFER Memory reads/writes, and wiped cleanly on exit.
+  - **Incognito Mode**: Strictly isolated in temporary RAM, excluded from IndexedDB persistence, normal history, exports, Activity Logs, and EFER Memory reads/writes, and wiped cleanly on exit.
 - **Active Workspace Tools**:
   - **Code & Engineering**: Capability routing with copyable fenced code blocks.
   - **Documents & Files**: Local text/code document uploads (up to 100 KB per file, 3 attachments per prompt) and local image/camera previews, scanned client-side for accidental secrets before sending.
@@ -21,22 +22,24 @@ A privacy-first, local-first AI workspace built with React, TypeScript, Tailwind
 
 ## Server Environment Variables
 
-To enable live external providers behind `server.js` or Vercel `/api/*` (`/api/chat` and `/api/providers`):
+To enable live external providers behind `server.js` or Vercel `/api/*` (`/api/chat`, `/api/providers`, `/api/health`):
 
 ```bash
-GROQ_API_KEY=...
-OPENROUTER_API_KEY=...
+GROQ_API_KEY=
+OPENROUTER_API_KEY=
+EFER_PROXY_ACCESS_TOKEN=        # Optional shared Bearer passcode; required on Vercel (VERCEL=1) unless ALLOW_UNAUTHENTICATED_PROXY=true
+ALLOW_UNAUTHENTICATED_PROXY=false
 ```
 
-Keys are read exclusively on the server and are never exposed to client code or browser storage. When an env key is absent, `/api/chat` returns an explicit `503` error rather than simulating live provider responses. Gemini proxy and browser BYOK remain disabled until age eligibility and terms review are completed.
+Keys are read exclusively on the server and are never exposed to client code or browser storage. When `EFER_PROXY_ACCESS_TOKEN` is set, `/api/chat` enforces constant-time Bearer token validation (entered optionally per tab in Settings and stored in `sessionStorage` only). On public Vercel deployments (`VERCEL=1`), `/api/chat` fails closed with `403` unless `EFER_PROXY_ACCESS_TOKEN` is set or `ALLOW_UNAUTHENTICATED_PROXY=true` is explicitly enabled for temporary demo testing. When an env key is absent, `/api/chat` returns an explicit `503` error rather than simulating live provider responses. Gemini proxy and browser BYOK remain disabled until age eligibility and terms review are completed.
 
-## Scripts
+## Scripts (npm / package-lock.json)
 
 ```bash
 npm run dev         # Start Vite dev server on port 3000
 npm run typecheck   # Run TypeScript type checking
-npm run lint        # Run ESLint
-npm test            # Run Vitest unit & component tests
+npm run lint        # Run tsc --noEmit and Node syntax checks (server.js & api/*.js)
+npm test            # Run Vitest unit & integration tests
 npm run build       # Build production bundle into dist/
 npm start           # Serve dist/ and /api/* routes via server.js
 ```

@@ -173,4 +173,58 @@ describe('ServerProxyAdapter', () => {
       { type: 'done', finishReason: 'stop' },
     ]);
   });
+
+  it('forwards optional session access passcode to /api/chat and surfaces authRequired flags', async () => {
+    const authFetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/providers')) {
+        return new Response(
+          JSON.stringify({
+            configured: { gemini: false, groq: true, openrouter: false },
+            authRequired: true,
+            accessBlockedUnconfigured: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ text: 'Authorized reply' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const adapter = new ServerProxyAdapter({
+      fetchImpl: authFetch,
+      accessToken: 'secret-passcode-123',
+      sessionStorage: null,
+    });
+
+    const status = await adapter.inspectProxyProviders();
+    expect(status.authRequired).toBe(true);
+    expect(status.detail).toContain('Access passcode required');
+
+    const chunks = [];
+    for await (const chunk of adapter.streamChat({
+      requestId: 'req-proxy-auth',
+      modelId: 'proxy:groq-llama',
+      messages: [{ role: 'user', content: 'Hello' }],
+      maxOutputTokens: 512,
+      isIncognito: false,
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(chunks).toEqual([
+      { type: 'delta', text: 'Authorized reply' },
+      { type: 'done', finishReason: 'stop' },
+    ]);
+
+    const chatCall = (authFetch as ReturnType<typeof vi.fn>).mock.calls[1];
+    const init = chatCall?.[1] as RequestInit;
+    expect((init.headers as Record<string, string>).Authorization).toBe(
+      'Bearer secret-passcode-123',
+    );
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      maxOutputTokens: 512,
+    });
+  });
 });

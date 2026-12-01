@@ -38,6 +38,16 @@ export function forwardGeminiStream(
   signal?: AbortSignal,
 ): Promise<void>;
 
+export interface ApiHealthOptions {
+  buildReady?: boolean;
+}
+
+export function handleApiHealth(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options?: ApiHealthOptions,
+): void;
+
 export function handleApiProviders(req: IncomingMessage, res: ServerResponse): void;
 
 export function handleProxyChat(

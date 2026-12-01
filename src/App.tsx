@@ -366,6 +366,9 @@ function AppShell() {
                 isCheckingOllama={store.isCheckingOllama}
                 serverProxyStatus={store.serverProxyStatus}
                 isCheckingProxy={store.isCheckingProxy}
+                proxyAccessToken={store.proxyAccessToken}
+                onUpdateProxyAccessToken={store.updateProxyAccessToken}
+                localPersistenceStatus={store.localPersistenceStatus}
                 byokProviders={store.byokProviders}
                 byokMigrationWarning={store.byokMigrationWarning}
                 onDismissByokMigrationWarning={store.dismissByokMigrationWarning}
