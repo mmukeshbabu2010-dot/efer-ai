@@ -25,6 +25,7 @@ import {
 } from '../common/MarkdownPreview';
 import { useOptionalToast } from '../../state/ToastContext';
 import { StreamingReply, StreamingThinking } from './StreamingReply';
+import { AgentSteps } from './AgentSteps';
 import {
   AI_REACTION_OPTIONS,
   type ChatMessage,
@@ -731,6 +732,9 @@ export function ThreadView({
                         : 'border-border'
                   }`}
                 >
+                  {!conversation.isIncognito && message.agentSteps && message.agentSteps.length > 0 && (
+                    <AgentSteps steps={message.agentSteps} status={message.status} />
+                  )}
                   {isStreaming && !message.content.trim() ? (
                     <StreamingThinking>
                       <div

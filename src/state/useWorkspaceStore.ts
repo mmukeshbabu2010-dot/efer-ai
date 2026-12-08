@@ -1354,6 +1354,10 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
           if (event.type === 'trace') {
             if (!inIncognito) {
               traceSteps.push(event.step);
+              patchTargetMessage((msg) => ({
+                ...msg,
+                agentSteps: [...traceSteps],
+              }));
               if (event.step.stage === 'intent') {
                 const match = /"([^"]+)"/.exec(event.step.detail);
                 if (
@@ -1767,6 +1771,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
             isFallback: false,
             fallbackReason: undefined,
             errorCode: undefined,
+            agentSteps: undefined,
           };
         };
 

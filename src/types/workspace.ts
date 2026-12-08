@@ -1,3 +1,5 @@
+import type { BrainTraceStep } from '../brain/types';
+
 export type ThemeMode = 'light' | 'dark';
 
 export type CapabilityId =
@@ -46,6 +48,7 @@ export type MessageReaction = (typeof AI_REACTION_OPTIONS)[number];
 
 export type MessageStatus = 'streaming' | 'complete' | 'error' | 'aborted';
 
+
 export interface DraftAttachment {
   id: string;
   kind: 'file' | 'image';
@@ -80,6 +83,8 @@ export interface ChatMessage {
   fallbackReason?: string;
   latencyMs?: number;
   errorCode?: string;
+  /** Normal-chat execution trace for the Agent Steps UI; omitted in Incognito. */
+  agentSteps?: BrainTraceStep[];
 }
 
 export interface Conversation {
