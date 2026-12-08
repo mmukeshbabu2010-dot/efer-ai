@@ -24,6 +24,7 @@ import {
   stripMarkdownForSpeech,
 } from '../common/MarkdownPreview';
 import { useOptionalToast } from '../../state/ToastContext';
+import { StreamingReply, StreamingThinking } from './StreamingReply';
 import {
   AI_REACTION_OPTIONS,
   type ChatMessage,
@@ -731,19 +732,23 @@ export function ThreadView({
                   }`}
                 >
                   {isStreaming && !message.content.trim() ? (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      className="inline-flex items-center gap-2 text-xs text-text-secondary"
-                    >
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
-                      <span>Generating via {message.modelName ?? 'EFER Brain'}…</span>
-                    </div>
+                    <StreamingThinking>
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="inline-flex items-center gap-2 text-xs text-text-secondary"
+                      >
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
+                        <span>Generating via {message.modelName ?? 'EFER Brain'}…</span>
+                      </div>
+                    </StreamingThinking>
                   ) : (
-                    <MarkdownPreview
-                      content={message.content}
-                      highlightQuery={activeHighlightQuery}
-                    />
+                    <StreamingReply isStreaming={isStreaming}>
+                      <MarkdownPreview
+                        content={message.content}
+                        highlightQuery={activeHighlightQuery}
+                      />
+                    </StreamingReply>
                   )}
 
                   {isStreaming && message.content.trim().length > 0 && (

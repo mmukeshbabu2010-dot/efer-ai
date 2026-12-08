@@ -21,6 +21,9 @@ import {
 import type { FallbackMode, ModelDescriptor } from '../../brain/types';
 import type { DraftAttachment } from '../../types/workspace';
 import { MarkdownPreview } from '../common/MarkdownPreview';
+import { GhostSuggestion } from './GhostSuggestion';
+import { getLocalGhostSuggestion } from './ghostSuggestion';
+import { useSpringValue } from './useSpringValue';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -283,6 +286,15 @@ export function Composer({
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [textareaTargetHeight, setTextareaTargetHeight] = useState(MIN_COMPOSER_HEIGHT);
+  const [isCaretAtEnd, setIsCaretAtEnd] = useState(true);
+  const [acceptedGhost, setAcceptedGhost] = useState<string | null>(null);
+  const [ghostAccepted, setGhostAccepted] = useState(false);
+  const acceptedGhostTimerRef = useRef<number | null>(null);
+  const animatedTextareaHeight = useSpringValue(textareaTargetHeight, 420, 34, MIN_COMPOSER_HEIGHT);
+  const statusProgress = useSpringValue(isSubmitting ? 1 : 0, 380, 30, 0);
+  const sendProgress = useSpringValue(isSubmitting ? 1 : 0, 520, 30, 0);
+  const ghostSuggestion = isCaretAtEnd ? getLocalGhostSuggestion(value) : null;
 
   const isSpeechRecognitionSupported = getSpeechRecognitionConstructor() !== null;
 
@@ -297,10 +309,12 @@ export function Composer({
   const syncTextareaHeight = useCallback(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
+    const previousHeight = textarea.style.height;
     textarea.style.height = 'auto';
     const measured = textarea.scrollHeight;
+    textarea.style.height = previousHeight;
     const clamped = Math.min(Math.max(measured, MIN_COMPOSER_HEIGHT), maxComposerHeight);
-    textarea.style.height = `${clamped}px`;
+    setTextareaTargetHeight(clamped);
     textarea.style.overflowY = measured > maxComposerHeight ? 'auto' : 'hidden';
   }, [maxComposerHeight]);
 
@@ -326,6 +340,16 @@ export function Composer({
     setIsRecording(false);
     setRecordingSeconds(0);
   }, []);
+
+  useEffect(() => {
+    if (value || !acceptedGhost) return;
+    if (acceptedGhostTimerRef.current !== null) {
+      window.clearTimeout(acceptedGhostTimerRef.current);
+      acceptedGhostTimerRef.current = null;
+    }
+    setAcceptedGhost(null);
+    setGhostAccepted(false);
+  }, [value, acceptedGhost]);
 
   useEffect(() => {
     if (prevValueRef.current !== value) {
@@ -422,6 +446,7 @@ export function Composer({
   useEffect(() => {
     return () => {
       stopVoiceInput(true);
+      if (acceptedGhostTimerRef.current !== null) window.clearTimeout(acceptedGhostTimerRef.current);
     };
   }, [stopVoiceInput, conversationKey]);
 
@@ -470,7 +495,52 @@ export function Composer({
     window.requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
+  const handleComposerChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const nextValue = event.currentTarget.value;
+    if (acceptedGhostTimerRef.current !== null) {
+      window.clearTimeout(acceptedGhostTimerRef.current);
+      acceptedGhostTimerRef.current = null;
+    }
+    setAcceptedGhost(null);
+    setGhostAccepted(false);
+    setIsCaretAtEnd(
+      event.currentTarget.selectionStart === nextValue.length &&
+      event.currentTarget.selectionEnd === nextValue.length,
+    );
+    onChange(nextValue);
+  };
+
+  const handleAcceptGhost = () => {
+    if (!ghostSuggestion) return;
+    const nextValue = `${value}${ghostSuggestion}`;
+    onChange(nextValue);
+    setAcceptedGhost(ghostSuggestion);
+    setGhostAccepted(true);
+    if (acceptedGhostTimerRef.current !== null) window.clearTimeout(acceptedGhostTimerRef.current);
+    acceptedGhostTimerRef.current = window.setTimeout(() => {
+      setAcceptedGhost(null);
+      setGhostAccepted(false);
+      acceptedGhostTimerRef.current = null;
+    }, 320);
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(nextValue.length, nextValue.length);
+      setIsCaretAtEnd(true);
+    });
+  };
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      event.key === 'Tab' && ghostSuggestion &&
+      event.currentTarget.selectionStart === value.length &&
+      event.currentTarget.selectionEnd === value.length
+    ) {
+      event.preventDefault();
+      handleAcceptGhost();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       if (event.repeat || isSubmitting) return;
@@ -842,6 +912,17 @@ export function Composer({
 
         <div className="rounded-input bg-card border border-border focus-within:border-accent transition-colors px-2.5 sm:px-3 py-2 sm:py-2.5">
           <div className="space-y-2">
+            {(isSubmitting || statusProgress > 0.02) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 overflow-hidden px-2 text-xs text-text-secondary"
+                style={{ height: `${Math.max(0, statusProgress * 28)}px`, opacity: Math.max(0, Math.min(1, statusProgress)) }}
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent animate-pulse" aria-hidden="true" />
+                <span>EFER AI is preparing your response…</span>
+              </div>
+            )}
             {isRecording && (
               <div
                 role="status"
@@ -1115,7 +1196,7 @@ export function Composer({
                   id="efer-composer-panel"
                   role="tabpanel"
                   aria-labelledby="efer-composer-tab-write"
-                  className="flex-1 flex"
+                  className="flex-1 flex min-w-0 flex-col"
                 >
                   <label htmlFor="efer-composer-input" className="sr-only">
                     Message EFER AI. Press Enter to send, Shift+Enter for new line, Ctrl+K or
@@ -1126,17 +1207,24 @@ export function Composer({
                     ref={textareaRef}
                     rows={1}
                     value={value}
-                    onChange={(event) => onChange(event.target.value)}
-                    onFocus={() => {
+                    style={{ height: `${animatedTextareaHeight}px` }}
+                    onChange={handleComposerChange}
+                    onFocus={(event) => {
+                      setIsCaretAtEnd(event.currentTarget.selectionStart === value.length && event.currentTarget.selectionEnd === value.length);
                       window.requestAnimationFrame(() => {
                         textareaRef.current?.scrollIntoView({ block: 'nearest' });
                       });
                     }}
                     onKeyDown={handleKeyDown}
+                    onKeyUp={(event) => setIsCaretAtEnd(event.currentTarget.selectionStart === value.length && event.currentTarget.selectionEnd === value.length)}
+                    onSelect={(event) => setIsCaretAtEnd(event.currentTarget.selectionStart === value.length && event.currentTarget.selectionEnd === value.length)}
                     aria-keyshortcuts="Control+K Meta+K Control+Enter Meta+Enter"
                     placeholder={isRecording ? 'Listening… speak now' : 'Ask anything...'}
                     className="w-full resize-none bg-transparent py-2.5 md:py-2 px-1 text-[16px] sm:text-[15px] leading-relaxed text-text-primary placeholder:text-placeholder focus:outline-none"
                   />
+                  {(ghostSuggestion || acceptedGhost) && (
+                    <GhostSuggestion suggestion={ghostSuggestion ?? acceptedGhost ?? ''} accepted={ghostAccepted} />
+                  )}
                 </div>
               ) : (
                 <div className="flex-1 py-2.5 md:py-2 px-1 text-xs text-text-secondary truncate">
@@ -1184,17 +1272,18 @@ export function Composer({
                 aria-busy={isSubmitting}
                 aria-label={isSubmitting ? 'Sending message' : 'Send message'}
                 aria-keyshortcuts="Enter Control+Enter Meta+Enter"
-                className={`inline-flex items-center justify-center w-11 h-11 md:w-10 md:h-10 rounded-pill transition-all active:scale-[0.96] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+                className={`relative inline-flex items-center justify-center w-11 h-11 md:w-10 md:h-10 rounded-pill transition-all active:scale-[0.96] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
                   canSend
                     ? 'bg-accent hover:bg-accent-hover text-accent-text'
                     : 'bg-card-subtle text-text-secondary cursor-not-allowed'
                 }`}
               >
-                {isSubmitting ? (
-                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                ) : (
+                <span className="absolute inset-0 grid place-items-center" style={{ opacity: Math.max(0, 1 - sendProgress), transform: `scale(${1 - 0.12 * sendProgress})` }}>
                   <ArrowUp className="w-4 h-4" aria-hidden="true" />
-                )}
+                </span>
+                <span className="absolute inset-0 grid place-items-center" style={{ opacity: Math.max(0, sendProgress), transform: `scale(${0.88 + 0.12 * sendProgress})` }}>
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                </span>
               </button>
             </div>
           </div>
