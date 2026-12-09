@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSpringValue } from './useSpringValue';
 
 interface StreamingReplyProps {
@@ -18,17 +18,51 @@ export function StreamingReply({ children, isStreaming }: StreamingReplyProps) {
   const animatedHeight = useSpringValue(isStreaming ? contentHeight : 0, 260, 26, 40);
   const entranceProgress = useSpringValue(isStreaming ? 1 : 0, 280, 26, 0);
 
+  const measureHeight = useCallback(() => {
+    const node = contentRef.current;
+    if (!node) return;
+    const nextHeight = Math.max(40, node.scrollHeight);
+    setContentHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+  }, []);
+
+  useEffect(() => {
+    if (!isStreaming) return;
+    measureHeight();
+  }, [children, isStreaming, measureHeight]);
+
   useEffect(() => {
     if (!isStreaming) return;
     const node = contentRef.current;
-    if (!node) return;
-    const measure = () => setContentHeight(Math.max(40, node.scrollHeight));
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
+    if (!node || typeof ResizeObserver === 'undefined') return;
+
+    let frameId: number | null = null;
+    const hasRaf = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function';
+    const scheduleFrame = hasRaf
+      ? window.requestAnimationFrame.bind(window)
+      : (cb: FrameRequestCallback) => window.setTimeout(() => cb(Date.now()), 0);
+    const cancelFrame =
+      typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function'
+        ? window.cancelAnimationFrame.bind(window)
+        : (id: number) => window.clearTimeout(id);
+
+    const scheduleMeasure = () => {
+      if (frameId !== null) return;
+      // Defer state updates out of the ResizeObserver callback to avoid browser ResizeObserver loop errors.
+      frameId = scheduleFrame(() => {
+        frameId = null;
+        measureHeight();
+      });
+    };
+
+    const observer = new ResizeObserver(scheduleMeasure);
     observer.observe(node);
-    return () => observer.disconnect();
-  }, [children, isStreaming]);
+    return () => {
+      if (frameId !== null) {
+        cancelFrame(frameId);
+      }
+      observer.disconnect();
+    };
+  }, [isStreaming, measureHeight]);
 
   if (!isStreaming) {
     return <>{children}</>;

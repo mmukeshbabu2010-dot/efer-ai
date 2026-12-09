@@ -15,6 +15,8 @@ describe('getLocalGhostSuggestion', () => {
     expect(getLocalGhostSuggestion('')).toBeNull();
     expect(getLocalGhostSuggestion('Explain this.')).toBeNull();
     expect(getLocalGhostSuggestion('Explain this\n')).toBeNull();
+    expect(getLocalGhostSuggestion('Explain photosynthesis\nwith examples')).toBeNull();
+    expect(getLocalGhostSuggestion('Write notes\r\nfor today')).toBeNull();
     expect(getLocalGhostSuggestion('Hello there')).toBeNull();
   });
 });

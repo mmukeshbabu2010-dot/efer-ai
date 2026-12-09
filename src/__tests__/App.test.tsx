@@ -83,7 +83,11 @@ describe('EFER AI App integration', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Ephemeral private question')).toBeInTheDocument();
+      expect(
+        within(screen.getByRole('main')).getByText(/Processed your prompt in local Demo mode/i),
+      ).toBeInTheDocument();
     });
+    expect(screen.queryByRole('button', { name: /Agent Steps/i })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Exit incognito mode' }));
 

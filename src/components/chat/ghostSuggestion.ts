@@ -10,7 +10,7 @@ const CONTINUATIONS: Array<{ pattern: RegExp; text: string }> = [
 /** Returns a local writing continuation; it never sends draft text to a provider. */
 export function getLocalGhostSuggestion(value: string): string | null {
   const draft = value.trim();
-  if (!draft || draft.length > 180 || /[\n\r]$/.test(value)) return null;
+  if (!draft || draft.length > 180 || /[\n\r]/.test(value)) return null;
   if (/[.!?;:]$/.test(draft) || draft.length < 5) return null;
 
   const match = CONTINUATIONS.find(({ pattern }) => pattern.test(draft));
