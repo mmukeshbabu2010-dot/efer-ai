@@ -24,6 +24,8 @@ import {
   stripMarkdownForSpeech,
 } from '../common/MarkdownPreview';
 import { useOptionalToast } from '../../state/ToastContext';
+import { AgentSteps } from './AgentSteps';
+import { StreamingReply, StreamingThinking } from './StreamingReply';
 import {
   AI_REACTION_OPTIONS,
   type ChatMessage,
@@ -730,20 +732,46 @@ export function ThreadView({
                         : 'border-border'
                   }`}
                 >
+                  {!conversation.isIncognito &&
+                    message.agentSteps &&
+                    message.agentSteps.length > 0 && (
+                      <AgentSteps steps={message.agentSteps} status={message.status} />
+                    )}
+
                   {isStreaming && !message.content.trim() ? (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      className="inline-flex items-center gap-2 text-xs text-text-secondary"
-                    >
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
-                      <span>Generating via {message.modelName ?? 'EFER Brain'}…</span>
-                    </div>
+                    <StreamingThinking>
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="inline-flex items-center gap-2 text-xs text-text-secondary"
+                      >
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" aria-hidden="true" />
+                        <span>Generating via {message.modelName ?? 'EFER Brain'}…</span>
+                      </div>
+                    </StreamingThinking>
                   ) : (
-                    <MarkdownPreview
-                      content={message.content}
-                      highlightQuery={activeHighlightQuery}
-                    />
+                    (message.content.trim().length > 0 || !message.errorMessage) && (
+                      <StreamingReply isStreaming={isStreaming}>
+                        <MarkdownPreview
+                          content={message.content}
+                          highlightQuery={activeHighlightQuery}
+                        />
+                      </StreamingReply>
+                    )
+                  )}
+
+                  {message.errorMessage && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 px-3 py-2 rounded-[10px] bg-danger/10 border border-danger/30 text-xs text-danger"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {message.content.trim().length > 0
+                          ? `Interrupted: ${message.errorMessage}`
+                          : message.errorMessage}
+                      </span>
+                    </div>
                   )}
 
                   {isStreaming && message.content.trim().length > 0 && (

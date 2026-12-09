@@ -31,6 +31,41 @@ interface WorkspaceSnapshot {
   conversations: Conversation[];
 }
 
+const VALID_REACTION_SET = new Set<string>(['👍', '❤️', '💡', '🎯']);
+const VALID_TRACE_STAGES = new Set<string>([
+  'intent',
+  'context',
+  'route',
+  'fallback',
+  'stream',
+  'complete',
+  'error',
+]);
+
+function isMessageAttachmentSummary(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const att = value as { name?: unknown; kind?: unknown; sizeBytes?: unknown };
+  return (
+    typeof att.name === 'string' &&
+    att.name.length > 0 &&
+    (att.kind === 'file' || att.kind === 'image') &&
+    typeof att.sizeBytes === 'number' &&
+    Number.isFinite(att.sizeBytes) &&
+    att.sizeBytes >= 0
+  );
+}
+
+function isBrainTraceStep(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const step = value as { timestamp?: unknown; stage?: unknown; detail?: unknown };
+  return (
+    typeof step.timestamp === 'string' &&
+    typeof step.stage === 'string' &&
+    VALID_TRACE_STAGES.has(step.stage) &&
+    typeof step.detail === 'string'
+  );
+}
+
 function isChatMessage(value: unknown): value is ChatMessage {
   if (!value || typeof value !== 'object') return false;
   const msg = value as Partial<ChatMessage>;
@@ -45,10 +80,24 @@ function isChatMessage(value: unknown): value is ChatMessage {
   if (msg.role !== 'user' && msg.role !== 'assistant' && msg.role !== 'notice') {
     return false;
   }
-  if (msg.reactions !== undefined && !Array.isArray(msg.reactions)) {
+  if (
+    msg.reactions !== undefined &&
+    (!Array.isArray(msg.reactions) ||
+      !msg.reactions.every((r) => typeof r === 'string' && VALID_REACTION_SET.has(r)))
+  ) {
     return false;
   }
-  if (msg.attachments !== undefined && !Array.isArray(msg.attachments)) {
+  if (
+    msg.attachments !== undefined &&
+    (!Array.isArray(msg.attachments) ||
+      !msg.attachments.every(isMessageAttachmentSummary))
+  ) {
+    return false;
+  }
+  if (
+    msg.agentSteps !== undefined &&
+    (!Array.isArray(msg.agentSteps) || !msg.agentSteps.every(isBrainTraceStep))
+  ) {
     return false;
   }
   return true;

@@ -521,8 +521,8 @@ describe('useWorkspaceStore', () => {
       (m) => m.role === 'assistant',
     );
     expect(assistantMsg?.status).toBe('error');
-    expect(assistantMsg?.content).toContain('First half of answer');
-    expect(assistantMsg?.content).toContain('[Interrupted:');
+    expect(assistantMsg?.content).toBe('First half of answer');
+    expect(assistantMsg?.errorMessage).toBeTruthy();
   });
 
   it('does not loop failed IndexedDB saves when localPersistenceStatus transitions to error', async () => {
@@ -568,5 +568,59 @@ describe('useWorkspaceStore', () => {
     });
     await waitFor(() => expect(result.current.localPersistenceStatus).toBe('ready'));
     expect(saveMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not overwrite existing IndexedDB data after a failed load, classifies remote Ollama endpoints, and keeps agentSteps out of Incognito', async () => {
+    const saveMock = vi.fn().mockResolvedValue(undefined);
+    const failedLoadPersistence: WorkspacePersistence = {
+      load: vi.fn().mockRejectedValue(new Error('Corrupted snapshot')),
+      save: saveMock,
+    };
+
+    const { result } = renderHook(() =>
+      useWorkspaceStore({ persistence: failedLoadPersistence }),
+    );
+    await waitFor(() => expect(result.current.localPersistenceStatus).toBe('error'));
+
+    act(() => {
+      result.current.createNewThread();
+    });
+    await new Promise((resolve) => window.setTimeout(resolve, 450));
+    expect(saveMock).not.toHaveBeenCalled();
+
+    // Remote Ollama URL must be tagged as remote-endpoint while localhost is local-device
+    act(() => {
+      result.current.updateOllamaConfig('https://ollama.example.com', 'llama3.2');
+    });
+    expect(
+      result.current.availableModels.find((m) => m.id === 'ollama:llama3.2')?.privacyTier,
+    ).toBe('remote-endpoint');
+
+    act(() => {
+      result.current.updateOllamaConfig('http://127.0.0.1:11434', 'llama3.2');
+    });
+    expect(
+      result.current.availableModels.find((m) => m.id === 'ollama:llama3.2')?.privacyTier,
+    ).toBe('local-device');
+
+    // Agent steps are recorded on normal assistant messages and excluded in Incognito
+    await act(async () => {
+      await result.current.sendMessage('Normal trace turn');
+    });
+    const normalAssistant = result.current.activeConversation?.messages.find(
+      (m) => m.role === 'assistant',
+    );
+    expect(normalAssistant?.agentSteps?.length).toBeGreaterThanOrEqual(4);
+
+    act(() => {
+      result.current.enterIncognito();
+    });
+    await act(async () => {
+      await result.current.sendMessage('Incognito trace turn');
+    });
+    const incognitoAssistant = result.current.activeConversation?.messages.find(
+      (m) => m.role === 'assistant',
+    );
+    expect(incognitoAssistant?.agentSteps).toBeUndefined();
   });
 });

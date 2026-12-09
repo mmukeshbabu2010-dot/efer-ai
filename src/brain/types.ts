@@ -19,6 +19,7 @@ export interface MemoryItem {
 export type ModelPrivacyTier =
   | 'mock-local'
   | 'local-device'
+  | 'remote-endpoint'
   | 'server-proxy'
   | 'byok-browser';
 
@@ -100,6 +101,7 @@ export interface FallbackConsentRequest {
   toModel: ModelDescriptor;
   reason: string;
   errorCode: BrainErrorCode;
+  isIncognito?: boolean;
 }
 
 export type BrainTraceStage =

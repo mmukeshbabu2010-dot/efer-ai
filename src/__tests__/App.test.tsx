@@ -881,4 +881,59 @@ describe('EFER AI App integration', () => {
       });
     }
   });
+
+  it('requires inline confirmation before saving a remote Ollama endpoint in Settings', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /Settings & Providers/i }));
+    const urlInput = await screen.findByLabelText('Ollama Endpoint URL');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'https://remote-ollama.example.com');
+    await user.click(screen.getByRole('button', { name: 'Save Ollama Config' }));
+
+    const confirmDialog = screen.getByRole('alertdialog');
+    expect(within(confirmDialog).getByText(/Non-localhost Ollama endpoint detected/i)).toBeInTheDocument();
+
+    // Cancel leaves endpoint untouched
+    await user.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Saved Ollama endpoint and local model name/i)).not.toBeInTheDocument();
+
+    // Confirm saves remote endpoint
+    await user.click(screen.getByRole('button', { name: 'Save Ollama Config' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm Remote Endpoint' }));
+    expect(screen.getByText(/Saved Ollama endpoint and local model name/i)).toBeInTheDocument();
+  });
+
+  it('renders local GhostSuggestion with Tab acceptance and collapsed-by-default completed AgentSteps', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const input = screen.getByPlaceholderText('Ask anything...');
+    await user.type(input, 'Explain photosynthesis');
+
+    expect(screen.getByText('Local suggestion')).toBeInTheDocument();
+    await user.keyboard('{Tab}');
+    expect(input).toHaveValue('Explain photosynthesis step by step, using a simple example.');
+
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+
+    await waitFor(
+      () => {
+        expect(
+          within(screen.getByRole('main')).getByText(/Processed your prompt in local Demo mode/i),
+        ).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Stop generation' })).not.toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+
+    const agentStepsBtn = await screen.findByRole('button', { name: /Agent Steps/i });
+    expect(agentStepsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    await user.click(agentStepsBtn);
+    expect(agentStepsBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/Understanding your request/i)).toBeInTheDocument();
+  });
 });

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
   Cpu,
   Eye,
   EyeOff,
@@ -15,10 +16,15 @@ import {
   Search,
   Server,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  isLocalOllamaEndpoint,
+  normalizeOllamaBaseUrl,
+} from '../../brain/adapters/OllamaAdapter';
 import {
   BYOK_CAPABILITY_OPTIONS,
   BYOK_CREDENTIALS_STORAGE_KEY,
@@ -239,6 +245,10 @@ export function SettingsView({
   const [draftOllamaUrl, setDraftOllamaUrl] = useState(ollamaBaseUrl);
   const [draftOllamaModel, setDraftOllamaModel] = useState(ollamaModelName);
   const [ollamaSavedNotice, setOllamaSavedNotice] = useState<string | null>(null);
+  const [pendingRemoteOllama, setPendingRemoteOllama] = useState<{
+    baseUrl: string;
+    modelName: string;
+  } | null>(null);
   const [draftProxyToken, setDraftProxyToken] = useState(proxyAccessToken);
   const [showProxyToken, setShowProxyToken] = useState(false);
 
@@ -542,10 +552,9 @@ export function SettingsView({
     });
   };
 
-  const handleSaveOllama = (event: React.FormEvent) => {
-    event.preventDefault();
-    setOllamaSavedNotice(null);
-    const result = onUpdateOllamaConfig(draftOllamaUrl, draftOllamaModel);
+  const commitOllamaConfig = (targetUrl: string, targetModel: string) => {
+    setPendingRemoteOllama(null);
+    const result = onUpdateOllamaConfig(targetUrl, targetModel);
     if (result.ok) {
       if (toast) {
         toast.showToast({
@@ -558,6 +567,30 @@ export function SettingsView({
         setOllamaSavedNotice('Saved Ollama endpoint and local model name.');
       }
     }
+  };
+
+  const handleSaveOllama = (event: React.FormEvent) => {
+    event.preventDefault();
+    setOllamaSavedNotice(null);
+    let normalized: string;
+    try {
+      normalized = normalizeOllamaBaseUrl(draftOllamaUrl);
+    } catch {
+      commitOllamaConfig(draftOllamaUrl, draftOllamaModel);
+      return;
+    }
+
+    if (!draftOllamaModel.trim()) {
+      commitOllamaConfig(normalized, draftOllamaModel);
+      return;
+    }
+
+    if (!isLocalOllamaEndpoint(normalized)) {
+      setPendingRemoteOllama({ baseUrl: normalized, modelName: draftOllamaModel });
+      return;
+    }
+
+    commitOllamaConfig(normalized, draftOllamaModel);
   };
 
   const handleTestOllama = async () => {
@@ -779,17 +812,17 @@ export function SettingsView({
 
         <div className="flex items-start gap-3 p-4 rounded-card bg-card-subtle border border-border text-xs text-text-secondary leading-relaxed">
           <ShieldCheck className="w-4 h-4 text-accent mt-0.5 shrink-0" aria-hidden="true" />
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <p className="font-semibold text-text-primary">
               Browser BYOK &amp; Server Proxy Boundary
             </p>
-            <p>
+            <p className="break-words">
               Provider config metadata lives in{' '}
-              <code className="font-mono text-text-primary">localStorage</code>{' '}
-              (<code className="font-mono text-text-primary">efer-byok-providers-v1</code>), while
+              <code className="font-mono text-text-primary break-all">localStorage</code>{' '}
+              (<code className="font-mono text-text-primary break-all">efer-byok-providers-v1</code>), while
               API keys are separated into{' '}
-              <code className="font-mono text-text-primary">sessionStorage</code>{' '}
-              (<code className="font-mono text-text-primary">{BYOK_CREDENTIALS_STORAGE_KEY}</code>)
+              <code className="font-mono text-text-primary break-all">sessionStorage</code>{' '}
+              (<code className="font-mono text-text-primary break-all">{BYOK_CREDENTIALS_STORAGE_KEY}</code>)
               by default and clear when the tab closes unless you opt into{' '}
               <span className="font-medium text-text-primary">
                 Remember API key on this device
@@ -1116,24 +1149,30 @@ export function SettingsView({
                   >
                     Quick Preset
                   </label>
-                  <select
-                    id="efer-byok-preset"
-                    value={byokPresetId}
-                    onChange={(event) =>
-                      handlePresetChange(event.target.value as ByokPresetId)
-                    }
-                    className="w-full h-9 px-2.5 rounded-[10px] bg-bg border border-border text-xs text-text-primary focus:outline-none focus:border-accent"
-                  >
-                    {BYOK_PRESETS.map((preset) => (
-                      <option
-                        key={preset.id}
-                        value={preset.id}
-                        disabled={!preset.supportedInBrowser}
-                      >
-                        {preset.label}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative">
+                    <select
+                      id="efer-byok-preset"
+                      value={byokPresetId}
+                      onChange={(event) =>
+                        handlePresetChange(event.target.value as ByokPresetId)
+                      }
+                      className="w-full h-9 pl-2.5 pr-8 rounded-[10px] bg-bg border border-border text-xs text-text-primary appearance-none focus:outline-none focus:border-accent"
+                    >
+                      {BYOK_PRESETS.map((preset) => (
+                        <option
+                          key={preset.id}
+                          value={preset.id}
+                          disabled={!preset.supportedInBrowser}
+                        >
+                          {preset.label}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="w-3.5 h-3.5 text-text-secondary pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2"
+                      aria-hidden="true"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-1">
@@ -1727,6 +1766,7 @@ export function SettingsView({
                   onChange={(event) => {
                     setDraftOllamaUrl(event.target.value);
                     setOllamaSavedNotice(null);
+                    setPendingRemoteOllama(null);
                   }}
                   placeholder="http://localhost:11434"
                   className="w-full h-9 px-3 rounded-[10px] bg-bg border border-border text-xs font-mono text-text-primary placeholder:text-placeholder focus:outline-none focus:border-accent"
@@ -1747,6 +1787,7 @@ export function SettingsView({
                   onChange={(event) => {
                     setDraftOllamaModel(event.target.value);
                     setOllamaSavedNotice(null);
+                    setPendingRemoteOllama(null);
                   }}
                   placeholder="llama3.2"
                   className="w-full h-9 px-3 rounded-[10px] bg-bg border border-border text-xs font-mono text-text-primary placeholder:text-placeholder focus:outline-none focus:border-accent"
@@ -1786,6 +1827,59 @@ export function SettingsView({
                 )}
               </div>
             </form>
+
+            {pendingRemoteOllama && (
+              <div
+                role="alertdialog"
+                aria-labelledby="efer-remote-ollama-title"
+                aria-describedby="efer-remote-ollama-desc"
+                className="p-3 rounded-[10px] bg-warning/10 border border-warning/40 space-y-2.5 text-xs"
+              >
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 text-warning mt-0.5 shrink-0" aria-hidden="true" />
+                  <div className="space-y-1 min-w-0">
+                    <p
+                      id="efer-remote-ollama-title"
+                      className="font-semibold text-text-primary"
+                    >
+                      Non-localhost Ollama endpoint detected
+                    </p>
+                    <p
+                      id="efer-remote-ollama-desc"
+                      className="text-text-secondary leading-relaxed break-words"
+                    >
+                      <code className="font-mono text-text-primary break-all">
+                        {pendingRemoteOllama.baseUrl}
+                      </code>{' '}
+                      is not on localhost. Prompts sent to this endpoint leave your device and will
+                      be classified under the <span className="font-mono">remote-endpoint</span>{' '}
+                      privacy boundary.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingRemoteOllama(null)}
+                    className="h-8 px-3 rounded-[9px] border border-border bg-card text-xs font-medium text-text-secondary hover:text-text-primary transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitOllamaConfig(
+                        pendingRemoteOllama.baseUrl,
+                        pendingRemoteOllama.modelName,
+                      )
+                    }
+                    className="h-8 px-3 rounded-[9px] bg-accent hover:bg-accent-hover text-accent-text text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                  >
+                    Confirm Remote Endpoint
+                  </button>
+                </div>
+              </div>
+            )}
 
             {ollamaConfigError && (
               <div
@@ -2111,12 +2205,12 @@ export function SettingsView({
             </li>
             <li>
               Custom BYOK APIs store non-secret provider metadata in{' '}
-              <code className="font-mono text-text-primary">localStorage</code> (
-              <code className="font-mono text-text-primary">efer-byok-providers-v1</code>) and
-              keep API keys in <code className="font-mono text-text-primary">sessionStorage</code> (
-              <code className="font-mono text-text-primary">{BYOK_CREDENTIALS_STORAGE_KEY}</code>)
+              <code className="font-mono text-text-primary break-all">localStorage</code> (
+              <code className="font-mono text-text-primary break-all">efer-byok-providers-v1</code>) and
+              keep API keys in <code className="font-mono text-text-primary break-all">sessionStorage</code> (
+              <code className="font-mono text-text-primary break-all">{BYOK_CREDENTIALS_STORAGE_KEY}</code>)
               by default unless you explicitly enable &ldquo;Remember API key on this device&rdquo;
-              (<code className="font-mono text-text-primary">localStorage</code>). Requests go
+              (<code className="font-mono text-text-primary break-all">localStorage</code>). Requests go
               directly from your browser with redirects rejected (
               <code className="font-mono text-text-primary">redirect: &apos;error&apos;</code>) and
               never pass keys through{' '}

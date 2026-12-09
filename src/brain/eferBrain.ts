@@ -151,7 +151,11 @@ export class EferBrain {
 
         const nextCandidate = this.models
           .getFallbackCandidates(currentModel.id, effectiveCapability)
-          .find((candidate) => !triedModelIds.has(candidate.id));
+          .find(
+            (candidate) =>
+              !triedModelIds.has(candidate.id) &&
+              (!input.isIncognito || candidate.providerId === currentModel.providerId),
+          );
 
         if (!nextCandidate) {
           yield makeTraceEvent(input.requestId, 'error', missingErr.message);
@@ -169,6 +173,7 @@ export class EferBrain {
           toModel: nextCandidate,
           reason: missingErr.message,
           errorCode: missingErr.code,
+          isIncognito: input.isIncognito,
         };
         yield makeTraceEvent(
           input.requestId,
@@ -337,14 +342,18 @@ export class EferBrain {
           modelId: currentModel.id,
         });
 
+        const isCandidateAllowed = (candidate: ModelDescriptor) =>
+          !triedModelIds.has(candidate.id) &&
+          (!input.isIncognito || candidate.providerId === currentModel.providerId);
+
         const nextCandidate =
           normalized.fallbackEligible && fullText.length === 0
             ? this.models
                 .getFallbackCandidates(currentModel.id, effectiveCapability)
-                .find((candidate) => !triedModelIds.has(candidate.id)) ??
+                .find(isCandidateAllowed) ??
               this.models
                 .getFallbackCandidates(currentModel.id)
-                .find((candidate) => !triedModelIds.has(candidate.id))
+                .find(isCandidateAllowed)
             : undefined;
 
         if (!nextCandidate) {
@@ -367,6 +376,7 @@ export class EferBrain {
           toModel: nextCandidate,
           reason: normalized.message,
           errorCode: normalized.code,
+          isIncognito: input.isIncognito,
         };
 
         yield makeTraceEvent(

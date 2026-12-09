@@ -9,6 +9,18 @@ export type FallbackConsentPrompt = (
   signal?: AbortSignal,
 ) => Promise<FallbackDecision>;
 
+export function canUseRememberedPermission(
+  request: FallbackConsentRequest,
+): boolean {
+  if (request.isIncognito) {
+    return false;
+  }
+  return (
+    request.fromModel.providerId === request.toModel.providerId &&
+    request.fromModel.privacyTier === request.toModel.privacyTier
+  );
+}
+
 export class FallbackCoordinator {
   private mode: FallbackMode;
 
@@ -33,7 +45,8 @@ export class FallbackCoordinator {
       throw new DOMException('The operation was aborted.', 'AbortError');
     }
 
-    if (this.mode === 'always-allow') {
+    const canRemember = canUseRememberedPermission(request);
+    if (this.mode === 'always-allow' && canRemember) {
       return 'allow-once';
     }
 
@@ -43,7 +56,11 @@ export class FallbackCoordinator {
 
     const decision = await promptHandler(request, signal);
     if (decision === 'always-allow') {
-      this.mode = 'always-allow';
+      if (canRemember) {
+        this.mode = 'always-allow';
+        return 'always-allow';
+      }
+      return 'allow-once';
     }
     return decision;
   }

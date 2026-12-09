@@ -60,6 +60,26 @@ export function normalizeOllamaBaseUrl(rawUrl: string): string {
   return parsed.toString().replace(/\/+$/, '');
 }
 
+export function isLocalOllamaEndpoint(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(normalizeOllamaBaseUrl(rawUrl));
+    const host = parsed.hostname
+      .toLowerCase()
+      .replace(/^\[/, '')
+      .replace(/\]$/, '')
+      .replace(/\.+$/, '');
+    return (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '::ffff:127.0.0.1'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class OllamaAdapter implements ProviderAdapter {
   readonly id = 'local-ollama';
   readonly displayName = 'Local Ollama';

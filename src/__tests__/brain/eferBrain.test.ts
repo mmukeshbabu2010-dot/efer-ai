@@ -223,4 +223,77 @@ describe('EferBrain orchestrator', () => {
     expect(events.some((e) => e.type === 'delta' && e.text === 'Halfway answer ')).toBe(true);
     expect(events.some((e) => e.type === 'error')).toBe(true);
   });
+
+  it('blocks cross-provider fallback in Incognito and never auto-switches across privacy boundaries', async () => {
+    const adapters = new AdapterRegistry();
+    const models = new ModelRegistry();
+    adapters.register(new MockDemoAdapter({ chunkDelayMs: 0 }));
+    adapters.register({
+      id: 'failing-local',
+      displayName: 'Failing Local Provider',
+      isMock: false,
+      supportsModel: (id: string) => id === 'failing-local-model',
+      async checkHealth() {
+        return { providerId: this.id, healthy: false, detail: 'down' };
+      },
+      async *streamChat() {
+        throw new Error('local daemon offline');
+      },
+    });
+    models.upsertModel({
+      id: 'failing-local-model',
+      providerId: 'failing-local',
+      displayName: 'Failing Local Model',
+      shortDescription: 'Fails before output',
+      capabilities: {
+        chat: true,
+        streaming: true,
+        code: true,
+        reasoning: false,
+        vision: false,
+        localExecution: true,
+      },
+      contextWindowTokens: 4096,
+      privacyTier: 'local-device',
+      availability: 'active',
+    });
+
+    const brain = new EferBrain({
+      adapterRegistry: adapters,
+      modelRegistry: models,
+    });
+    brain.setFallbackMode('always-allow');
+
+    // In Incognito, no cross-provider fallback candidate should be offered
+    const incognitoEvents: BrainStreamEvent[] = [];
+    for await (const event of brain.streamTurn({
+      requestId: 'req-incognito-isolation',
+      modelId: 'failing-local-model',
+      messages: makeUserHistory('Do not send this elsewhere'),
+      isIncognito: true,
+    })) {
+      incognitoEvents.push(event);
+    }
+
+    expect(incognitoEvents.some((e) => e.type === 'fallback-pending')).toBe(false);
+    expect(incognitoEvents.some((e) => e.type === 'fallback-switched')).toBe(false);
+    expect(incognitoEvents.some((e) => e.type === 'error')).toBe(true);
+
+    // Outside Incognito, always-allow still requires explicit confirmation across providers
+    const askPrompt = vi.fn().mockResolvedValue('deny');
+    const crossEvents: BrainStreamEvent[] = [];
+    for await (const event of brain.streamTurn({
+      requestId: 'req-cross-provider-prompt',
+      modelId: 'failing-local-model',
+      messages: makeUserHistory('Prompt when failing-local is down'),
+      isIncognito: false,
+      onFallbackConsent: askPrompt,
+    })) {
+      crossEvents.push(event);
+    }
+
+    expect(askPrompt).toHaveBeenCalledTimes(1);
+    expect(crossEvents.some((e) => e.type === 'fallback-switched')).toBe(false);
+    expect(crossEvents.some((e) => e.type === 'error')).toBe(true);
+  });
 });

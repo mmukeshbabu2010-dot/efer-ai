@@ -1,3 +1,5 @@
+import type { BrainTraceStep, ModelPrivacyTier } from '../brain/types';
+
 export type ThemeMode = 'light' | 'dark';
 
 export type CapabilityId =
@@ -80,6 +82,8 @@ export interface ChatMessage {
   fallbackReason?: string;
   latencyMs?: number;
   errorCode?: string;
+  errorMessage?: string;
+  agentSteps?: BrainTraceStep[];
 }
 
 export interface Conversation {
@@ -103,6 +107,12 @@ export interface PendingFallbackConsent {
   requestId: string;
   fromModelName: string;
   toModelName: string;
+  fromProviderId?: string;
+  toProviderId?: string;
+  fromPrivacyTier?: ModelPrivacyTier;
+  toPrivacyTier?: ModelPrivacyTier;
+  isIncognito?: boolean;
+  canAlwaysAllow?: boolean;
   reason: string;
   errorCode: string;
 }

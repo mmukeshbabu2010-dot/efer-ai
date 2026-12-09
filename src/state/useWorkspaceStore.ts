@@ -26,6 +26,7 @@ import {
   type ByokUsageMap,
 } from '../brain/byokUsageStore';
 import {
+  isLocalOllamaEndpoint,
   normalizeOllamaBaseUrl,
   OllamaAdapter,
 } from '../brain/adapters/OllamaAdapter';
@@ -41,6 +42,7 @@ import {
   EFER_PLANNED_SECTIONS,
 } from '../brain/capabilities';
 import { createDefaultEferBrain, type EferBrain } from '../brain/eferBrain';
+import { canUseRememberedPermission } from '../brain/fallbackPolicy';
 import {
   loadMemoriesFromStorage,
   saveMemoriesToStorage,
@@ -131,6 +133,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       options.persistence ?? createIndexedDbWorkspacePersistence();
   }
   const hasHydratedWorkspaceRef = useRef<boolean>(false);
+  const persistenceLoadBlockedRef = useRef<boolean>(false);
   const lastSavedConversationsRef = useRef<Conversation[] | null>(null);
   const pendingSaveConversationsRef = useRef<Conversation[] | null>(null);
   const saveTimeoutRef = useRef<number | null>(null);
@@ -229,12 +232,14 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   const isIncognitoRef = useRef<boolean>(isIncognito);
   const memoriesRef = useRef<MemoryItem[]>(memories);
   const activeCapabilityModeRef = useRef<CapabilityId>(activeCapabilityMode);
+  const byokProvidersRef = useRef<ByokProviderConfig[]>(byokProviders);
   const isMountedRef = useRef<boolean>(true);
   const idSequenceRef = useRef<number>(0);
   const activeAbortControllerRef = useRef<AbortController | null>(null);
   const pendingFallbackResolverRef = useRef<((decision: FallbackDecision) => void) | null>(
     null,
   );
+  const pendingConsentRequestRef = useRef<FallbackConsentRequest | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -243,6 +248,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       activeAbortControllerRef.current?.abort();
       activeAbortControllerRef.current = null;
       pendingFallbackResolverRef.current = null;
+      pendingConsentRequestRef.current = null;
       for (const att of draftAttachmentsRef.current) {
         if (att.previewUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
           URL.revokeObjectURL(att.previewUrl);
@@ -304,12 +310,12 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       })
       .catch((error: unknown) => {
         if (cancelled) return;
+        const isUnavailable = error instanceof LocalPersistenceUnavailableError;
+        persistenceLoadBlockedRef.current = !isUnavailable;
         hasHydratedWorkspaceRef.current = true;
         if (isMountedRef.current) {
           updateLocalPersistenceStatus(
-            error instanceof LocalPersistenceUnavailableError
-              ? 'unavailable'
-              : 'error',
+            isUnavailable ? 'unavailable' : 'error',
           );
         }
       });
@@ -347,6 +353,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
   useEffect(() => {
     if (
       !hasHydratedWorkspaceRef.current ||
+      persistenceLoadBlockedRef.current ||
       isIncognito ||
       localPersistenceStatusRef.current === 'unavailable'
     ) {
@@ -542,21 +549,24 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         }
       }
 
+      const isLocalEndpoint = isLocalOllamaEndpoint(normalizedUrl);
       brain.models.upsertModel({
         id: nextModelId,
         providerId: 'local-ollama',
         displayName: `Ollama · ${cleanModelName}`,
-        shortDescription: `Local Ollama runtime at ${normalizedUrl}.`,
+        shortDescription: isLocalEndpoint
+          ? `Local Ollama runtime at ${normalizedUrl}.`
+          : `Remote Ollama endpoint at ${normalizedUrl}.`,
         capabilities: {
           chat: true,
           streaming: true,
           code: true,
           reasoning: true,
           vision: false,
-          localExecution: true,
+          localExecution: isLocalEndpoint,
         },
         contextWindowTokens: 8192,
-        privacyTier: 'local-device',
+        privacyTier: isLocalEndpoint ? 'local-device' : 'remote-endpoint',
         availability: currentAvailability,
       });
 
@@ -645,6 +655,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       } else if (writeResult.ok) {
         setByokMigrationWarning(null);
       }
+      byokProvidersRef.current = nextProviders;
       setByokProviders(nextProviders);
       setModelsVersion((prev) => prev + 1);
 
@@ -689,7 +700,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         updatedAt: now,
       };
 
-      const next = [...byokProviders, provider];
+      const next = [...byokProvidersRef.current, provider];
       syncByokList(next);
       return {
         ok: true,
@@ -697,7 +708,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         registryModelId: toByokRegistryModelId(provider.id),
       };
     },
-    [byokProviders, syncByokList],
+    [syncByokList],
   );
 
   const updateByokProvider = useCallback(
@@ -712,7 +723,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
 
       let updatedProvider: ByokProviderConfig | undefined;
       const now = new Date().toISOString();
-      const next = byokProviders.map((item) => {
+      const next = byokProvidersRef.current.map((item) => {
         if (item.id !== id) return item;
         const hadNoKey = item.apiKey.trim().length === 0;
         updatedProvider = {
@@ -740,13 +751,13 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       syncByokList(next);
       return { ok: true, provider: updatedProvider };
     },
-    [byokProviders, syncByokList],
+    [syncByokList],
   );
 
   const toggleByokProvider = useCallback(
     (id: string, enabled?: boolean) => {
       const now = new Date().toISOString();
-      const next = byokProviders.map((item) => {
+      const next = byokProvidersRef.current.map((item) => {
         if (item.id !== id) return item;
         const desired = enabled !== undefined ? enabled : !item.enabled;
         const hasKey = item.apiKey.trim().length > 0;
@@ -758,13 +769,13 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       });
       syncByokList(next);
     },
-    [byokProviders, syncByokList],
+    [syncByokList],
   );
 
   const clearByokProviderKey = useCallback(
     (id: string) => {
       const now = new Date().toISOString();
-      const next = byokProviders.map((item) =>
+      const next = byokProvidersRef.current.map((item) =>
         item.id === id
           ? {
               ...item,
@@ -777,12 +788,12 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
       );
       syncByokList(next);
     },
-    [byokProviders, syncByokList],
+    [syncByokList],
   );
 
   const clearAllByokCredentials = useCallback(() => {
     const now = new Date().toISOString();
-    const next = byokProviders.map((item) => ({
+    const next = byokProvidersRef.current.map((item) => ({
       ...item,
       apiKey: '',
       enabled: false,
@@ -792,15 +803,15 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     clearByokCredentialsFromStorage();
     updateProxyAccessToken('');
     syncByokList(next);
-  }, [byokProviders, syncByokList, updateProxyAccessToken]);
+  }, [syncByokList, updateProxyAccessToken]);
 
   const deleteByokProvider = useCallback(
     (id: string) => {
-      const next = byokProviders.filter((item) => item.id !== id);
+      const next = byokProvidersRef.current.filter((item) => item.id !== id);
       syncByokList(next);
       setByokUsage((prev) => removeByokProviderUsage(prev, id));
     },
-    [byokProviders, syncByokList],
+    [syncByokList],
   );
 
   const resetByokUsage = useCallback(() => {
@@ -823,19 +834,28 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
     activeAbortControllerRef.current?.abort();
     activeAbortControllerRef.current = null;
     pendingFallbackResolverRef.current = null;
+    pendingConsentRequestRef.current = null;
     setPendingFallback(null);
   }, []);
 
   const resolveFallbackConsent = useCallback(
     (decision: FallbackDecision) => {
-      if (decision === 'always-allow') {
+      const activeRequest = pendingConsentRequestRef.current;
+      const effectiveDecision: FallbackDecision =
+        decision === 'always-allow'
+          ? activeRequest && canUseRememberedPermission(activeRequest)
+            ? 'always-allow'
+            : 'allow-once'
+          : decision;
+      if (effectiveDecision === 'always-allow') {
         brain.setFallbackMode('always-allow');
         setFallbackModeState('always-allow');
       }
       const resolver = pendingFallbackResolverRef.current;
       pendingFallbackResolverRef.current = null;
+      pendingConsentRequestRef.current = null;
       setPendingFallback(null);
-      resolver?.(decision);
+      resolver?.(effectiveDecision);
     },
     [brain],
   );
@@ -1294,6 +1314,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         return new Promise<FallbackDecision>((resolve, reject) => {
           const onAbort = () => {
             pendingFallbackResolverRef.current = null;
+            pendingConsentRequestRef.current = null;
             if (isMountedRef.current) {
               setPendingFallback(null);
             }
@@ -1302,6 +1323,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
 
           signal?.addEventListener('abort', onAbort, { once: true });
 
+          pendingConsentRequestRef.current = consentRequest;
           pendingFallbackResolverRef.current = (decision) => {
             signal?.removeEventListener('abort', onAbort);
             resolve(decision);
@@ -1312,6 +1334,12 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
               requestId: consentRequest.requestId,
               fromModelName: consentRequest.fromModel.displayName,
               toModelName: consentRequest.toModel.displayName,
+              fromProviderId: consentRequest.fromModel.providerId,
+              toProviderId: consentRequest.toModel.providerId,
+              fromPrivacyTier: consentRequest.fromModel.privacyTier,
+              toPrivacyTier: consentRequest.toModel.privacyTier,
+              isIncognito: consentRequest.isIncognito,
+              canAlwaysAllow: canUseRememberedPermission(consentRequest),
               reason: consentRequest.reason,
               errorCode: consentRequest.errorCode,
             });
@@ -1354,6 +1382,10 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
           if (event.type === 'trace') {
             if (!inIncognito) {
               traceSteps.push(event.step);
+              patchTargetMessage((msg) => ({
+                ...msg,
+                agentSteps: [...traceSteps],
+              }));
               if (event.step.stage === 'intent') {
                 const match = /"([^"]+)"/.exec(event.step.detail);
                 if (
@@ -1446,11 +1478,10 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
               ...msg,
               status: isAborted ? 'aborted' : 'error',
               errorCode: event.error.code,
+              errorMessage: isAborted ? undefined : event.error.message,
               content: isAborted
                 ? streamedText || 'Generation stopped before completion.'
-                : streamedText
-                  ? `${streamedText}\n\n[Interrupted: ${event.error.message}]`
-                  : event.error.message,
+                : streamedText,
             }));
             recordActivity({
               requestId,
@@ -1475,6 +1506,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
           activeAbortControllerRef.current = null;
         }
         pendingFallbackResolverRef.current = null;
+        pendingConsentRequestRef.current = null;
         if (isMountedRef.current) {
           setPendingFallback(null);
         }
@@ -1672,9 +1704,10 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         return;
       }
 
+      const targetThreadId = activeConversationIdRef.current;
       setConversations((prev) =>
         prev.map((thread) => {
-          if (thread.id !== activeConversationId) return thread;
+          if (thread.id !== targetThreadId) return thread;
           return {
             ...thread,
             messages: updateReactions(thread.messages),
@@ -1682,7 +1715,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         }),
       );
     },
-    [activeConversationId],
+    [],
   );
 
   const deleteMessage = useCallback(
@@ -1701,9 +1734,10 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         return;
       }
 
+      const targetThreadId = activeConversationIdRef.current;
       setConversations((prev) =>
         prev.map((thread) => {
-          if (thread.id !== activeConversationId) return thread;
+          if (thread.id !== targetThreadId) return thread;
           return {
             ...thread,
             messages: thread.messages.filter((msg) => msg.id !== messageId),
@@ -1712,7 +1746,7 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
         }),
       );
     },
-    [activeConversationId],
+    [],
   );
 
   const regenerateMessage = useCallback(
@@ -1767,6 +1801,8 @@ export function useWorkspaceStore(options: WorkspaceStoreOptions = {}) {
             isFallback: false,
             fallbackReason: undefined,
             errorCode: undefined,
+            errorMessage: undefined,
+            agentSteps: undefined,
           };
         };
 
